@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skogsstig</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="fade"></div>
+  <div id="title">
+    <p class="kicker">Skogsstig</p>
+    <blockquote>
+      <p>Gå inte in i den skogen, en gång gick en man in där. Han gick och gick men kom ingenstans, när han vände sig om för att gå tillbaka så fanns där ingen stig. När han vände sig om igen så fanns där ingen fortsättning heller.</p>
+    </blockquote>
+    <button id="begin" type="button" disabled>Skogen tätnar…</button>
+  </div>
+  <p id="sub"></p>
+  <p id="hint"></p>
+  <div id="phone" hidden>
+    <div class="bars" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <div class="phone-name">Mobil</div>
+    <div class="phone-status">Ingen täckning</div>
+  </div>
+  <p id="debug" hidden></p>
+  <p id="fail" hidden>WebGL2 saknas i den här webbläsaren.</p>
+  <script type="module">
+    import init from "./skogsstig.js";
+    init().catch((err) => {
+      const fail = document.getElementById("fail");
+      fail.hidden = false;
+      fail.textContent = "Spelet kunde inte starta.";
+      console.error(err);
+    });
+  </script>
+</body>
+</html>
