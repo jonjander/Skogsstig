@@ -1,1 +1,36 @@
 # Skogsstig
+
+En första, spelbar prototyp. En landsväg, en skog, och en stig som slutar stämma.
+
+Spela: https://jonjander.github.io/Skogsstig/
+
+Filerna för sidan ligger på grenen `gh-pages`. Pages ska peka på den grenen och roten `/`.
+
+> Gå inte in i den skogen, en gång gick en man in där. Han gick och gick men kom ingenstans, när han vände sig om för att gå tillbaka så fanns där ingen stig. När han vände sig om igen så fanns där ingen fortsättning heller.
+
+## Tempo
+
+Det börjar som en vanlig skog. Bilens lyktor, en lång väg, sedan träd. Oron kommer av att inget tycks stämma, och av att man tappar bort sig. Märken finns, men platsen håller inte ihop. Det obehagliga växer fram senare, inte vid de första stegen av vägen.
+
+## Så spelar man
+
+Klicka på **Börja gå**. Musen tittar, `W A S D` går, `Shift` springer. Håll dig på stigen om du vill att den ska finnas kvar. Långt in bland träden räcker det att gå av och vända sig om.
+
+## Bygga
+
+Behöver Rust med målet `wasm32-unknown-unknown` och `wasm-bindgen` 0.2.100.
+
+```sh
+rustup target add wasm32-unknown-unknown
+./build.sh
+```
+
+`build.sh` lägger sidan i `docs/`. Därifrån kan den serveras som vanliga filer, utan delat minne och utan särskilda headers.
+
+```sh
+python3 -m http.server 8080 --directory docs
+```
+
+## Senare
+
+Det här är en vandring, inte hela sagan. Kvar till en senare version: grinden och stegen vid masten, labyrinten i stugan, ett riktigt inventarium, och telefonen som något mer än en ruta utan täckning.
