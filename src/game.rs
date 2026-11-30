@@ -9,7 +9,8 @@ use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
-    Document, HtmlButtonElement, HtmlCanvasElement, HtmlElement, KeyboardEvent, MouseEvent, Window,
+    AddEventListenerOptions, Document, Event, HtmlButtonElement, HtmlCanvasElement, HtmlElement,
+    KeyboardEvent, MouseEvent, TouchEvent, Window,
 };
 
 const EYE: f32 = 1.68;
@@ -28,8 +29,11 @@ struct Keys {
     left: bool,
     right: bool,
     shift: bool,
+    run: bool,
     dx: f32,
     dy: f32,
+    stick_x: f32,
+    stick_y: f32,
 }
 
 impl Keys {
@@ -120,6 +124,16 @@ struct Sim {
     play_t: f32,
     speed: f32,
     locked: bool,
+    touch: bool,
+}
+
+struct Fingers {
+    stick: Option<i32>,
+    look: Option<i32>,
+    ox: f32,
+    oy: f32,
+    lx: f32,
+    ly: f32,
 }
 
 struct Ui {
@@ -130,6 +144,9 @@ struct Ui {
     phone: HtmlElement,
     fade: HtmlElement,
     debug: HtmlElement,
+    stick: HtmlElement,
+    knob: HtmlElement,
+    run: HtmlButtonElement,
 }
 
 struct App {
@@ -142,6 +159,8 @@ struct App {
     keys: Keys,
     ui: Ui,
     last: f64,
+    fingers: Fingers,
+    touch_ui: bool,
 }
 
 pub fn start() {
@@ -184,6 +203,12 @@ fn run() -> Result<(), JsValue> {
         phone: html(&document, "phone")?,
         fade: html(&document, "fade")?,
         debug: html(&document, "debug")?,
+        stick: html(&document, "stick")?,
+        knob: html(&document, "knob")?,
+        run: document
+            .get_element_by_id("run")
+            .ok_or_else(|| JsValue::from_str("run"))?
+            .dyn_into()?,
     };
     ui.begin.set_text_content(Some("Börja gå"));
     ui.begin.set_disabled(false);
@@ -208,11 +233,23 @@ fn run() -> Result<(), JsValue> {
             left: false,
             right: false,
             shift: false,
+            run: false,
             dx: 0.0,
             dy: 0.0,
+            stick_x: 0.0,
+            stick_y: 0.0,
         },
         ui,
         last: window.performance().map(|p| p.now()).unwrap_or(0.0),
+        fingers: Fingers {
+            stick: None,
+            look: None,
+            ox: 0.0,
+            oy: 0.0,
+            lx: 0.0,
+            ly: 0.0,
+        },
+        touch_ui: window.navigator().max_touch_points() > 0,
     }));
 
     let key_down = app.clone();
@@ -255,7 +292,9 @@ fn run() -> Result<(), JsValue> {
         }
         app.sim.begin();
         let _ = app.ui.title.set_attribute("hidden", "");
-        let _ = app.canvas.request_pointer_lock();
+        if !app.touch_ui {
+            let _ = app.canvas.request_pointer_lock();
+        }
         if app.audio.is_none() {
             app.audio = Audio::start().ok();
         }
@@ -269,13 +308,85 @@ fn run() -> Result<(), JsValue> {
         if !app.sim.started || app.sim.demo {
             return;
         }
-        let _ = app.canvas.request_pointer_lock();
+        if !app.touch_ui {
+            let _ = app.canvas.request_pointer_lock();
+        }
         if app.audio.is_none() {
             app.audio = Audio::start().ok();
         }
     });
     canvas.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
     on_click.forget();
+
+    let opts = AddEventListenerOptions::new();
+    opts.set_passive(false);
+    let touch_start = app.clone();
+    let on_touch_start = Closure::<dyn FnMut(TouchEvent)>::new(move |ev: TouchEvent| {
+        touch_start.borrow_mut().on_touch_start(&ev);
+    });
+    window.add_event_listener_with_callback_and_add_event_listener_options(
+        "touchstart",
+        on_touch_start.as_ref().unchecked_ref(),
+        &opts,
+    )?;
+    on_touch_start.forget();
+
+    let touch_move = app.clone();
+    let on_touch_move = Closure::<dyn FnMut(TouchEvent)>::new(move |ev: TouchEvent| {
+        touch_move.borrow_mut().on_touch_move(&ev);
+    });
+    window.add_event_listener_with_callback_and_add_event_listener_options(
+        "touchmove",
+        on_touch_move.as_ref().unchecked_ref(),
+        &opts,
+    )?;
+    on_touch_move.forget();
+
+    let touch_end = app.clone();
+    let on_touch_end = Closure::<dyn FnMut(TouchEvent)>::new(move |ev: TouchEvent| {
+        touch_end.borrow_mut().on_touch_end(&ev);
+    });
+    window.add_event_listener_with_callback("touchend", on_touch_end.as_ref().unchecked_ref())?;
+    on_touch_end.forget();
+    let touch_cancel = app.clone();
+    let on_touch_cancel = Closure::<dyn FnMut(TouchEvent)>::new(move |ev: TouchEvent| {
+        touch_cancel.borrow_mut().on_touch_end(&ev);
+    });
+    window.add_event_listener_with_callback("touchcancel", on_touch_cancel.as_ref().unchecked_ref())?;
+    on_touch_cancel.forget();
+
+    let menu = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+        ev.prevent_default();
+    });
+    window.add_event_listener_with_callback("contextmenu", menu.as_ref().unchecked_ref())?;
+    window.add_event_listener_with_callback("gesturestart", menu.as_ref().unchecked_ref())?;
+    menu.forget();
+
+    let run_el = app.borrow().ui.run.clone();
+    let run_down = app.clone();
+    let on_run_down = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+        ev.prevent_default();
+        let mut app = run_down.borrow_mut();
+        app.touch_ui = true;
+        app.keys.run = true;
+    });
+    run_el.add_event_listener_with_callback_and_add_event_listener_options(
+        "touchstart",
+        on_run_down.as_ref().unchecked_ref(),
+        &opts,
+    )?;
+    run_el.add_event_listener_with_callback("mousedown", on_run_down.as_ref().unchecked_ref())?;
+    on_run_down.forget();
+    let run_up = app.clone();
+    let on_run_up = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+        run_up.borrow_mut().keys.run = false;
+    });
+    run_el.add_event_listener_with_callback("touchend", on_run_up.as_ref().unchecked_ref())?;
+    run_el.add_event_listener_with_callback("touchcancel", on_run_up.as_ref().unchecked_ref())?;
+    run_el.add_event_listener_with_callback("mouseup", on_run_up.as_ref().unchecked_ref())?;
+    run_el.add_event_listener_with_callback("mouseleave", on_run_up.as_ref().unchecked_ref())?;
+    window.add_event_listener_with_callback("mouseup", on_run_up.as_ref().unchecked_ref())?;
+    on_run_up.forget();
 
     let f: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
     let g = f.clone();
@@ -302,6 +413,7 @@ impl App {
         if self.sim.still {
             dt = 0.0;
         }
+        self.sim.touch = self.touch_ui;
         let (w, h) = viewport(&self.canvas, &self.window);
         self.canvas.set_width(w as u32);
         self.canvas.set_height(h as u32);
@@ -335,7 +447,23 @@ impl App {
             let _ = ui.phone.set_attribute("hidden", "");
             let _ = ui.debug.set_attribute("hidden", "");
             let _ = ui.fade.style().set_property("opacity", "0");
+            let _ = ui.stick.set_attribute("hidden", "");
+            let _ = ui.run.set_attribute("hidden", "");
             return;
+        }
+        if self.touch_ui && self.sim.started {
+            let _ = ui.run.remove_attribute("hidden");
+            if self.keys.run {
+                let _ = ui.run.set_attribute("data-held", "");
+            } else {
+                let _ = ui.run.remove_attribute("data-held");
+            }
+            if self.fingers.stick.is_none() {
+                let _ = ui.stick.set_attribute("hidden", "");
+            }
+        } else {
+            let _ = ui.stick.set_attribute("hidden", "");
+            let _ = ui.run.set_attribute("hidden", "");
         }
         ui.sub.set_text_content(Some(&built.line));
         let _ = ui.sub.style().set_property("opacity", &format!("{:.3}", built.line_opacity));
@@ -358,6 +486,107 @@ impl App {
                 if locked { "" } else { " · olåst" }
             )));
         }
+    }
+
+    fn on_canvas(&self, ev: &TouchEvent) -> bool {
+        ev.target()
+            .and_then(|t| t.dyn_into::<HtmlCanvasElement>().ok())
+            .is_some()
+    }
+
+    fn on_touch_start(&mut self, ev: &TouchEvent) {
+        self.touch_ui = true;
+        if !self.sim.started || !self.on_canvas(ev) {
+            return;
+        }
+        ev.prevent_default();
+        let w = self.canvas.client_width().max(1) as f32;
+        let list = ev.changed_touches();
+        for i in 0..list.length() {
+            let Some(t) = list.get(i) else { continue };
+            let id = t.identifier();
+            let x = t.client_x() as f32;
+            let y = t.client_y() as f32;
+            if x < w * 0.48 && self.fingers.stick.is_none() {
+                self.fingers.stick = Some(id);
+                self.fingers.ox = x;
+                self.fingers.oy = y;
+                self.place_stick(x, y);
+                self.apply_stick(x, y);
+            } else if self.fingers.look.is_none() {
+                self.fingers.look = Some(id);
+                self.fingers.lx = x;
+                self.fingers.ly = y;
+            }
+        }
+    }
+
+    fn on_touch_move(&mut self, ev: &TouchEvent) {
+        if self.fingers.stick.is_none() && self.fingers.look.is_none() {
+            return;
+        }
+        ev.prevent_default();
+        let list = ev.changed_touches();
+        for i in 0..list.length() {
+            let Some(t) = list.get(i) else { continue };
+            let id = t.identifier();
+            let x = t.client_x() as f32;
+            let y = t.client_y() as f32;
+            if self.fingers.stick == Some(id) {
+                self.apply_stick(x, y);
+            } else if self.fingers.look == Some(id) {
+                self.keys.dx += x - self.fingers.lx;
+                self.keys.dy += y - self.fingers.ly;
+                self.fingers.lx = x;
+                self.fingers.ly = y;
+            }
+        }
+    }
+
+    fn on_touch_end(&mut self, ev: &TouchEvent) {
+        let list = ev.changed_touches();
+        for i in 0..list.length() {
+            let Some(t) = list.get(i) else { continue };
+            let id = t.identifier();
+            if self.fingers.stick == Some(id) {
+                self.fingers.stick = None;
+                self.keys.stick_x = 0.0;
+                self.keys.stick_y = 0.0;
+                let _ = self.ui.stick.set_attribute("hidden", "");
+                let _ = self.ui.knob.style().set_property("transform", "translate(0px, 0px)");
+            }
+            if self.fingers.look == Some(id) {
+                self.fingers.look = None;
+            }
+        }
+    }
+
+    fn place_stick(&self, x: f32, y: f32) {
+        let _ = self.ui.stick.style().set_property("left", &format!("{x:.1}px"));
+        let _ = self.ui.stick.style().set_property("top", &format!("{y:.1}px"));
+        let _ = self.ui.stick.remove_attribute("hidden");
+    }
+
+    fn apply_stick(&mut self, x: f32, y: f32) {
+        let dx = x - self.fingers.ox;
+        let dy = y - self.fingers.oy;
+        let rad = 64.0;
+        let mut vx = dx / rad;
+        let mut vy = -dy / rad;
+        let len = vx.hypot(vy);
+        if len > 1.0 {
+            vx /= len;
+            vy /= len;
+        }
+        self.keys.stick_x = vx;
+        self.keys.stick_y = vy;
+        let px = vx * 46.0;
+        let py = -vy * 46.0;
+        let _ = self
+            .ui
+            .knob
+            .style()
+            .set_property("transform", &format!("translate({px:.1}px, {py:.1}px)"));
     }
 }
 
@@ -522,6 +751,7 @@ impl Sim {
             play_t: 0.0,
             speed: 0.0,
             locked: false,
+            touch: false,
         }
     }
 
@@ -561,17 +791,33 @@ impl Sim {
                 self.pitch = -0.03 * (1.0 - s);
             } else {
                 self.turn = 1.0;
-                if locked || self.demo {
-                    self.yaw += keys.dx * LOOK;
-                    self.pitch = (self.pitch - keys.dy * LOOK).clamp(-1.15, 1.15);
+                if locked || self.demo || self.touch {
+                    let sens = if self.touch && !locked { 0.0038 } else { LOOK };
+                    self.yaw += keys.dx * sens;
+                    self.pitch = (self.pitch - keys.dy * sens).clamp(-1.15, 1.15);
                 }
             }
-            let wish = Vec2::new(keys.strafe(), keys.forward()).normalize_or_zero();
-            let sprint = keys.shift;
-            let speed = if sprint { SPRINT } else { WALK };
+            let wish = Vec2::new(keys.strafe(), keys.forward()) + Vec2::new(keys.stick_x, keys.stick_y);
+            let mag = wish.length();
+            let moving = if mag > 1.0 {
+                wish / mag
+            } else if mag > 0.12 {
+                wish / mag
+            } else {
+                Vec2::ZERO
+            };
+            let amount = mag.min(1.0);
+            let sprint = keys.shift || keys.run || amount > 0.86;
+            let speed = if amount < 0.12 {
+                0.0
+            } else if sprint {
+                SPRINT
+            } else {
+                WALK * (0.42 + 0.58 * amount)
+            };
             let fwd = Vec2::new(self.yaw.sin(), self.yaw.cos());
             let right = Vec2::new(self.yaw.cos(), -self.yaw.sin());
-            let step = (fwd * wish.y + right * wish.x) * speed * dt;
+            let step = (fwd * moving.y + right * moving.x) * speed * dt;
             self.try_move(step.x, step.y);
             self.pull_toward_vista(dt, wish.length());
         }
@@ -1036,6 +1282,20 @@ impl Sim {
         if !self.started || self.demo {
             return (String::new(), 0.0);
         }
+        if self.touch {
+            if self.play_t < 11.0 {
+                let opacity = if self.play_t > 8.0 {
+                    ((11.0 - self.play_t) / 3.0).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                return (
+                    "Vänster tumme går · höger tumme tittar · håll Spring".into(),
+                    opacity,
+                );
+            }
+            return (String::new(), 0.0);
+        }
         if !self.locked && self.play_t > 0.3 {
             return ("Klicka för att fortsätta".into(), 1.0);
         }
@@ -1212,6 +1472,7 @@ fn push_box(x: &mut f32, z: &mut f32, min_x: f32, min_z: f32, max_x: f32, max_z:
 }
 
 fn viewport(canvas: &HtmlCanvasElement, window: &Window) -> (i32, i32) {
+    let touch = window.navigator().max_touch_points() > 0;
     let dpr = window.device_pixel_ratio().clamp(1.0, 2.0);
     let mut w = canvas.client_width();
     let mut h = canvas.client_height();
@@ -1219,13 +1480,24 @@ fn viewport(canvas: &HtmlCanvasElement, window: &Window) -> (i32, i32) {
         w = 1280;
         h = 720;
     }
-    ((w as f64 * dpr) as i32, (h as f64 * dpr) as i32)
+    let mut pw = (w as f64 * dpr) as i32;
+    let mut ph = (h as f64 * dpr) as i32;
+    let budget = if touch { 2_200_000i32 } else { 3_000_000 };
+    let pixels = pw.saturating_mul(ph);
+    if pixels > budget {
+        let s = (budget as f64 / pixels as f64).sqrt();
+        pw = ((pw as f64) * s).round() as i32;
+        ph = ((ph as f64) * s).round() as i32;
+    }
+    (pw.max(2), ph.max(2))
 }
 
 fn webgl2(canvas: &HtmlCanvasElement) -> Result<web_sys::WebGl2RenderingContext, JsValue> {
     let opts = js_sys::Object::new();
     js_sys::Reflect::set(&opts, &JsValue::from_str("antialias"), &JsValue::from_bool(true))?;
     js_sys::Reflect::set(&opts, &JsValue::from_str("alpha"), &JsValue::from_bool(false))?;
+    js_sys::Reflect::set(&opts, &JsValue::from_str("powerPreference"), &JsValue::from_str("high-performance"))?;
+    js_sys::Reflect::set(&opts, &JsValue::from_str("stencil"), &JsValue::from_bool(false))?;
     let ctx = canvas
         .get_context_with_context_options("webgl2", &opts)?
         .or(canvas.get_context("webgl2")?)

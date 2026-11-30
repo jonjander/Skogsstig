@@ -5,7 +5,8 @@ use crate::terrain::{self, Shape};
 use glam::{Mat4, Vec2, Vec3};
 use wasm_bindgen::JsValue;
 use web_sys::{
-    WebGl2RenderingContext, WebGlBuffer, WebGlProgram, WebGlUniformLocation, WebGlVertexArrayObject,
+    WebGl2RenderingContext, WebGlBuffer, WebGlProgram, WebGlTexture, WebGlUniformLocation,
+    WebGlVertexArrayObject,
 };
 
 const CHUNK: f32 = 40.0;
@@ -87,6 +88,7 @@ struct Instanced {
     vao: WebGlVertexArrayObject,
     _vbo: WebGlBuffer,
     _ibo: WebGlBuffer,
+    _uv: WebGlBuffer,
     instance: WebGlBuffer,
     count: i32,
 }
@@ -144,6 +146,7 @@ struct TreeLoc {
     head_dir: Option<WebGlUniformLocation>,
     head: Option<WebGlUniformLocation>,
     far: Option<WebGlUniformLocation>,
+    foliage: Option<WebGlUniformLocation>,
 }
 
 struct SkyLoc {
@@ -178,7 +181,10 @@ pub struct Renderer {
     far: GpuMesh,
     far_at: Vec2,
     spruce: Instanced,
+    spruce_far: Instanced,
     broad: Instanced,
+    broad_far: Instanced,
+    foliage: WebGlTexture,
     car: GpuMesh,
     road: GpuMesh,
     cabin: GpuMesh,
@@ -212,8 +218,11 @@ impl Renderer {
         let (point, point_vp) = point_program(&gl)?;
         let (shadow, shadow_vp, shadow_strength, shadow_human) = shadow_program(&gl)?;
 
-        let spruce = upload_instanced(&gl, &meshbuild::spruce())?;
-        let broad = upload_instanced(&gl, &meshbuild::broadleaf())?;
+        let foliage = upload_foliage(&gl)?;
+        let spruce = upload_instanced(&gl, &meshbuild::spruce(true))?;
+        let spruce_far = upload_instanced(&gl, &meshbuild::spruce(false))?;
+        let broad = upload_instanced(&gl, &meshbuild::broadleaf(true))?;
+        let broad_far = upload_instanced(&gl, &meshbuild::broadleaf(false))?;
         let car = upload_mesh(&gl, &meshbuild::car())?;
         let road = upload_mesh(&gl, &meshbuild::road_props(shape))?;
         let cabin = upload_mesh(&gl, &meshbuild::cabin(shape))?;
@@ -265,7 +274,10 @@ impl Renderer {
             far,
             far_at: focus,
             spruce,
+            spruce_far,
             broad,
+            broad_far,
+            foliage,
             car,
             road,
             cabin,
@@ -467,12 +479,14 @@ impl Renderer {
         for inst in self.far_trees.chunks_exact(8) {
             push_kind(&mut far_s, &mut far_b, inst);
         }
+        self.gl.enable(WebGl2RenderingContext::SAMPLE_ALPHA_TO_COVERAGE);
         self.bind_tree(frame, width, height, 0.0);
         draw_instanced(&self.gl, &self.spruce, &spruce);
         draw_instanced(&self.gl, &self.broad, &broad);
         self.bind_tree(frame, width, height, 1.0);
-        draw_instanced(&self.gl, &self.spruce, &far_s);
-        draw_instanced(&self.gl, &self.broad, &far_b);
+        draw_instanced(&self.gl, &self.spruce_far, &far_s);
+        draw_instanced(&self.gl, &self.broad_far, &far_b);
+        self.gl.disable(WebGl2RenderingContext::SAMPLE_ALPHA_TO_COVERAGE);
     }
 
     fn bind_tree(&self, frame: &Frame, width: i32, height: i32, far: f32) {
@@ -496,6 +510,9 @@ impl Renderer {
         u3(gl, &l.head_dir, frame.head_dir);
         u1(gl, &l.head, frame.head);
         u1(gl, &l.far, far);
+        gl.active_texture(WebGl2RenderingContext::TEXTURE0);
+        gl.bind_texture(WebGl2RenderingContext::TEXTURE_2D, Some(&self.foliage));
+        gl.uniform1i(l.foliage.as_ref(), 0);
     }
 
     fn draw_sprites(&self, vp: &Mat4, sprites: &[Sprite]) {
@@ -777,9 +794,20 @@ fn upload_mesh(gl: &WebGl2RenderingContext, data: &MeshData) -> Result<GpuMesh, 
 }
 
 fn upload_instanced(gl: &WebGl2RenderingContext, data: &MeshData) -> Result<Instanced, JsValue> {
+    if data.uv.len() != data.verts.len() / 10 * 2 {
+        return Err(JsValue::from_str("uv"));
+    }
     let mesh = upload_mesh(gl, data)?;
+    let uv = gl.create_buffer().ok_or_else(|| JsValue::from_str("uv"))?;
     let instance = gl.create_buffer().ok_or_else(|| JsValue::from_str("inst"))?;
     gl.bind_vertex_array(Some(&mesh.vao));
+    gl.bind_buffer(WebGl2RenderingContext::ARRAY_BUFFER, Some(&uv));
+    gl.buffer_data_with_u8_array(
+        WebGl2RenderingContext::ARRAY_BUFFER,
+        f32_bytes(&data.uv),
+        WebGl2RenderingContext::STATIC_DRAW,
+    );
+    attrib(gl, 5, 2, 8, 0);
     gl.bind_buffer(WebGl2RenderingContext::ARRAY_BUFFER, Some(&instance));
     let stride = 8 * 4;
     attrib(gl, 3, 4, stride, 0);
@@ -791,9 +819,52 @@ fn upload_instanced(gl: &WebGl2RenderingContext, data: &MeshData) -> Result<Inst
         vao: mesh.vao,
         _vbo: mesh.vbo,
         _ibo: mesh.ibo,
+        _uv: uv,
         instance,
         count: mesh.count,
     })
+}
+
+fn upload_foliage(gl: &WebGl2RenderingContext) -> Result<WebGlTexture, JsValue> {
+    let tex = gl.create_texture().ok_or_else(|| JsValue::from_str("foliage"))?;
+    let pixels = meshbuild::foliage_rgba();
+    let size = meshbuild::FOLIAGE_SIZE;
+    gl.bind_texture(WebGl2RenderingContext::TEXTURE_2D, Some(&tex));
+    gl.pixel_storei(WebGl2RenderingContext::UNPACK_ALIGNMENT, 1);
+    gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
+        WebGl2RenderingContext::TEXTURE_2D,
+        0,
+        WebGl2RenderingContext::RGBA as i32,
+        size,
+        size,
+        0,
+        WebGl2RenderingContext::RGBA,
+        WebGl2RenderingContext::UNSIGNED_BYTE,
+        Some(&pixels),
+    )?;
+    gl.tex_parameteri(
+        WebGl2RenderingContext::TEXTURE_2D,
+        WebGl2RenderingContext::TEXTURE_MIN_FILTER,
+        WebGl2RenderingContext::LINEAR_MIPMAP_LINEAR as i32,
+    );
+    gl.tex_parameteri(
+        WebGl2RenderingContext::TEXTURE_2D,
+        WebGl2RenderingContext::TEXTURE_MAG_FILTER,
+        WebGl2RenderingContext::LINEAR as i32,
+    );
+    gl.tex_parameteri(
+        WebGl2RenderingContext::TEXTURE_2D,
+        WebGl2RenderingContext::TEXTURE_WRAP_S,
+        WebGl2RenderingContext::CLAMP_TO_EDGE as i32,
+    );
+    gl.tex_parameteri(
+        WebGl2RenderingContext::TEXTURE_2D,
+        WebGl2RenderingContext::TEXTURE_WRAP_T,
+        WebGl2RenderingContext::CLAMP_TO_EDGE as i32,
+    );
+    gl.generate_mipmap(WebGl2RenderingContext::TEXTURE_2D);
+    gl.bind_texture(WebGl2RenderingContext::TEXTURE_2D, None);
+    Ok(tex)
 }
 
 fn dynamic_buffer(
@@ -873,6 +944,7 @@ fn program(gl: &WebGl2RenderingContext, vs: &str, fs: &str) -> Result<WebGlProgr
         ("a_col", 2),
         ("a_i0", 3),
         ("a_i1", 4),
+        ("a_tuv", 5),
     ] {
         gl.bind_attrib_location(&prog, loc, name);
     }
@@ -969,11 +1041,14 @@ vec3 shadeLight(vec3 albedo, vec3 nrm, vec3 world) {
 }
 vec3 grade(vec3 c) {
     c = max(c, vec3(0.0));
-    c = pow(c, vec3(0.97));
+    c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14);
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c *= mix(vec3(0.97, 0.99, 1.02), vec3(1.03, 1.0, 0.96), smoothstep(0.12, 0.62, luma));
     vec2 uv = gl_FragCoord.xy / max(u_res, vec2(1.0));
-    float vig = dot((uv - 0.5) * vec2(1.05, 1.0), (uv - 0.5) * vec2(1.05, 1.0));
-    c *= mix(1.0, 0.84, smoothstep(0.2, 0.75, vig));
-    return c;
+    float vig = dot((uv - 0.5) * vec2(0.9, 1.05), (uv - 0.5) * vec2(0.9, 1.05));
+    c *= mix(1.0, 0.82, smoothstep(0.5, 1.15, vig));
+    c += (hash21(gl_FragCoord.xy) - 0.5) * 0.014;
+    return clamp(c, 0.0, 1.0);
 }
 "#
 }
@@ -1023,6 +1098,7 @@ float spineX(float z) {
 void main() {
     if (u_hole > 1.0 && distance(v_world.xz, u_cam.xz) < u_hole) discard;
     vec3 n = normalize(v_nrm);
+    vec3 ng = n;
     float mat = v_col.a;
     if (mat > 2.5 && mat < 3.5) {
         float ld = distance(v_world.xz, u_lake);
@@ -1048,34 +1124,67 @@ void main() {
     }
     vec3 albedo = v_col.rgb;
     float roadF = 0.0;
+    float wet = 0.0;
+    float field = 0.0;
     if (mat < 0.5) {
-        float n2 = fbm(v_world.xz * 0.05);
-        float field = smoothstep(420.0, 60.0, v_world.z);
-        vec3 meadow = vec3(0.42, 0.46, 0.24);
-        vec3 moss = vec3(0.22, 0.32, 0.20);
-        vec3 needle = vec3(0.17, 0.26, 0.16);
-        albedo = mix(moss, needle, n2);
-        albedo = mix(albedo, meadow, field * (0.5 + 0.5 * n2));
-        float wet = smoothstep(0.58, 0.32, fbm(v_world.xz * 0.012));
-        albedo = mix(albedo, albedo * vec3(0.72, 0.84, 0.78), wet * (1.0 - field) * 0.65);
-        float slope = 1.0 - clamp(n.y, 0.0, 1.0);
-        albedo = mix(albedo, vec3(0.45, 0.43, 0.39), smoothstep(0.22, 0.5, slope));
-        albedo *= 0.84 + 0.28 * n2;
+        float n2 = fbm(v_world.xz * 0.035);
+        float n3 = vnoise(v_world.xz * 0.16);
+        float grit = vnoise(v_world.xz * 2.8);
+        field = smoothstep(480.0, 50.0, v_world.z);
+        float roadMask = 0.0;
+        if (v_world.z > u_z0 && v_world.z < u_z1 && v_world.z < 340.0) {
+            float d = abs(v_world.x - spineX(v_world.z));
+            roadMask = 1.0 - smoothstep(2.4, 4.4, d);
+        }
+        float d0 = vnoise(v_world.xz * 3.2);
+        float dxn = vnoise(v_world.xz * 3.2 + vec2(0.45, 0.0));
+        float dzn = vnoise(v_world.xz * 3.2 + vec2(0.0, 0.45));
+        float bump = (0.16 + smoothstep(0.4, 0.8, 1.0 - ng.y) * 0.45) * (1.0 - roadMask);
+        n = normalize(ng + vec3(d0 - dxn, 0.0, d0 - dzn) * bump);
+        vec3 needle = vec3(0.16, 0.22, 0.12);
+        vec3 moss = vec3(0.24, 0.34, 0.16);
+        vec3 fern = vec3(0.28, 0.40, 0.17);
+        vec3 meadow = vec3(0.42, 0.46, 0.22);
+        albedo = mix(needle, moss, smoothstep(0.34, 0.72, n2));
+        albedo = mix(albedo, fern, smoothstep(0.42, 0.78, n3) * 0.55);
+        albedo = mix(albedo, meadow, field * (0.4 + 0.6 * n2));
+        albedo *= 0.88 + 0.22 * grit;
+        float fine = vnoise(v_world.xz * 16.0);
+        float slope = 1.0 - clamp(ng.y, 0.0, 1.0);
+        vec3 rock = vec3(0.46, 0.44, 0.40) * (0.86 + grit * 0.22);
+        albedo = mix(albedo, rock, smoothstep(0.32, 0.7, slope));
+        wet = smoothstep(0.62, 0.34, n2);
+        albedo = mix(albedo, albedo * vec3(0.72, 0.86, 0.78), wet * (1.0 - field) * 0.45);
         if (v_world.z > u_z0 && v_world.z < u_z1) {
             float d = abs(v_world.x - spineX(v_world.z));
-            float along = smoothstep(230.0, 305.0, v_world.z);
-            float w = mix(3.7, 1.58, along);
-            float band = 1.0 - smoothstep(w * 0.42, w, d);
-            vec3 track = mix(vec3(0.16, 0.17, 0.165), vec3(0.46, 0.40, 0.30), along);
-            float shoulder = (1.0 - along) * (1.0 - smoothstep(w, w * 1.4, d)) * (1.0 - band);
-            albedo = mix(albedo, vec3(0.50, 0.46, 0.36), shoulder);
+            float along = smoothstep(240.0, 320.0, v_world.z);
+            float w = mix(3.5, 1.35, along);
+            float band = 1.0 - smoothstep(w * 0.62, w, d);
+            float wear = vnoise(v_world.xz * 1.6);
+            vec3 asphalt = vec3(0.10, 0.105, 0.10) * (0.9 + wear * 0.25);
+            asphalt *= 0.92 + 0.16 * vnoise(v_world.xz * 7.0);
+            vec3 gravel = vec3(0.40, 0.34, 0.24) * (0.9 + wear * 0.22);
+            float rut = smoothstep(0.16, 0.0, abs(d - w * 0.34)) * along;
+            gravel *= 1.0 - rut * 0.12;
+            vec3 track = mix(asphalt, gravel, along);
+            float shoulder = (1.0 - along) * (1.0 - smoothstep(w, w * 1.55, d)) * (1.0 - band);
+            albedo = mix(albedo, vec3(0.46, 0.40, 0.28), shoulder * 0.75);
             albedo = mix(albedo, track, band);
-            float edgeLine = (1.0 - along) * smoothstep(0.16, 0.0, abs(d - 3.2));
-            albedo = mix(albedo, vec3(0.74, 0.74, 0.68), edgeLine);
+            float edgeLine = (1.0 - along) * smoothstep(0.09, 0.0, abs(d - 2.95));
+            albedo = mix(albedo, vec3(0.78, 0.78, 0.72), edgeLine * 0.85);
+            float rim = smoothstep(w * 0.35, w, d) * band * along;
+            albedo = mix(albedo, albedo * 0.82, rim);
             roadF = (1.0 - along) * band;
         }
+        albedo *= mix(0.94 + 0.11 * fine, 1.0, roadF * 0.55);
     }
     vec3 col = shadeLight(albedo, n, v_world);
+    col *= mix(0.86, 1.0, smoothstep(0.12, 0.8, ng.y));
+    if (wet > 0.45 && field < 0.25 && roadF < 0.2) {
+        vec3 view = normalize(u_cam - v_world);
+        vec3 r = reflect(-normalize(u_sunDir), n);
+        col += u_sunColor * pow(max(dot(r, view), 0.0), 56.0) * wet * 0.07;
+    }
     if (roadF > 0.35) {
         vec3 view = normalize(u_cam - v_world);
         float fres = pow(1.0 - max(dot(normalize(n), view), 0.0), 4.0);
@@ -1128,15 +1237,19 @@ in vec3 a_nrm;
 in vec4 a_col;
 in vec4 a_i0;
 in vec4 a_i1;
+in vec2 a_tuv;
 out vec3 v_world;
 out vec3 v_nrm;
+out vec3 v_local;
 out vec4 v_col;
+out vec2 v_uv;
 out float v_kind;
+out float v_phase;
 void main() {
     vec3 p = a_pos;
     float scale = max(a_i0.w, 0.01);
     float yaw = a_i1.x;
-    float wind = sin(u_time * 1.1 + a_i1.z) * 0.016 * p.y * p.y;
+    float wind = sin(u_time * 1.05 + a_i1.z) * 0.0075 * p.y * p.y;
     p.x += wind;
     float c = cos(yaw);
     float s = sin(yaw);
@@ -1145,9 +1258,12 @@ void main() {
     w.z = a_i0.z + (p.x * s + p.z * c) * scale;
     w.y = a_i0.y + p.y * scale;
     v_world = w;
+    v_local = p;
     v_nrm = vec3(a_nrm.x * c - a_nrm.z * s, a_nrm.y, a_nrm.x * s + a_nrm.z * c);
     v_col = a_col;
+    v_uv = a_tuv;
     v_kind = a_i1.y;
+    v_phase = a_i1.z;
     gl_Position = u_vp * vec4(w, 1.0);
 }
 "#
@@ -1157,10 +1273,14 @@ void main() {
         common_glsl(),
         r#"
 uniform float u_far;
+uniform sampler2D u_foliage;
 in vec3 v_world;
 in vec3 v_nrm;
+in vec3 v_local;
 in vec4 v_col;
+in vec2 v_uv;
 in float v_kind;
+in float v_phase;
 out vec4 fragColor;
 void main() {
     float dist = distance(v_world.xz, u_cam.xz);
@@ -1168,23 +1288,49 @@ void main() {
         ? smoothstep(180.0, 250.0, dist) * (1.0 - smoothstep(860.0, 1100.0, dist))
         : (1.0 - smoothstep(190.0, 265.0, dist));
     if (fade < hash21(gl_FragCoord.xy)) discard;
+    float card = step(4.5, v_col.a);
+    float cover = 1.0;
     vec3 albedo = v_col.rgb;
-    float trunk = step(v_col.g, v_col.r + 0.02);
-    if (v_kind > 1.5) {
-        albedo = mix(vec3(0.76, 0.76, 0.70), albedo, 1.0 - trunk);
-        albedo = mix(albedo, vec3(0.52, 0.58, 0.30), 1.0 - trunk);
+    if (card > 0.5) {
+        vec4 tex = texture(u_foliage, v_uv);
+        if (tex.a < 0.12) discard;
+        if (tex.a < 0.5 && hash21(gl_FragCoord.xy) > tex.a * 1.7) discard;
+        albedo = tex.rgb;
+        cover = tex.a;
+    }
+    float trunk = step(v_col.g, v_col.r + 0.02) * (1.0 - card);
+    if (trunk > 0.5) {
+        float stripe = smoothstep(0.16, 0.0, abs(fract(v_local.y * 2.6) - 0.5));
+        albedo *= 0.78 + 0.22 * (1.0 - stripe);
+        if (v_kind > 1.5) {
+            albedo = vec3(0.78, 0.76, 0.68);
+            float mark = step(0.93, hash21(floor(v_local.xy * vec2(4.0, 9.0))));
+            albedo = mix(albedo, vec3(0.22, 0.18, 0.14), mark);
+        }
+    } else if (v_kind > 1.5) {
+        albedo = mix(albedo, vec3(0.70, 0.76, 0.40), 0.5);
     } else if (v_kind > 0.5) {
-        albedo *= vec3(1.04, 1.12, 0.9);
-    } else {
-        albedo *= vec3(0.8, 0.95, 0.84);
+        albedo *= vec3(1.02, 1.08, 0.92);
     }
+    float vary = 0.9 + 0.16 * fract(sin(v_phase * 12.9898) * 43758.5453);
+    albedo *= vary;
     if (u_far > 0.5) {
-        albedo = mix(albedo, vec3(0.32, 0.40, 0.38), 0.28);
+        albedo = mix(albedo, vec3(0.34, 0.42, 0.40), 0.22);
     }
-    vec3 col = shadeLight(albedo, normalize(v_nrm), v_world);
+    vec3 n = normalize(v_nrm);
+    if (card > 0.5) {
+        vec3 sph = normalize(vec3(v_local.x, 0.28 + v_local.y * 0.04, v_local.z));
+        n = normalize(mix(n, sph, 0.72));
+    }
+    vec3 col = shadeLight(albedo, n, v_world);
+    if (card > 0.5) {
+        vec3 view = normalize(u_cam - v_world);
+        float sss = pow(clamp(dot(view, -normalize(u_sunDir)), 0.0, 1.0), 2.0);
+        col += albedo * u_sunColor * sss * 0.2;
+    }
     float d3 = distance(v_world, u_cam);
     col = mix(col, u_fogColor, fogAmt(v_world, d3));
-    fragColor = vec4(grade(col), 1.0);
+    fragColor = vec4(grade(col), cover);
 }
 "#
     );
@@ -1207,6 +1353,7 @@ void main() {
         head_dir: loc(gl, &prog, "u_headDir"),
         head: loc(gl, &prog, "u_head"),
         far: loc(gl, &prog, "u_far"),
+        foliage: loc(gl, &prog, "u_foliage"),
     };
     Ok((prog, l))
 }
@@ -1241,29 +1388,44 @@ float hash21(vec2 p) {
     p += dot(p, p + 45.32);
     return fract(p.x * p.y);
 }
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 void main() {
     vec2 uv = gl_FragCoord.xy / max(u_res, vec2(1.0));
     vec2 ndc = uv * 2.0 - 1.0;
     ndc.x *= u_res.x / max(u_res.y, 1.0);
     vec3 rd = normalize(u_fwd + u_right * ndc.x * u_fov + u_up * ndc.y * u_fov);
     float h = rd.y;
-    float hor = exp(-max(h, 0.0) * 3.4);
+    float hor = exp(-max(h, 0.0) * 2.6);
     vec3 sky = mix(u_top, u_horizon, hor);
-    if (h < 0.0) sky = mix(u_horizon, u_horizon * 0.65, smoothstep(0.0, -0.35, h));
+    if (h < 0.0) sky = mix(u_horizon, u_horizon * 0.62, smoothstep(0.0, -0.4, h));
     float mu = dot(rd, normalize(u_sunDir));
+    sky += u_sunColor * pow(max(mu, 0.0), 6.0) * 0.18;
     sky += u_sunColor * pow(max(mu, 0.0), 48.0) * 0.55;
-    sky += u_sunColor * smoothstep(0.9992, 0.99985, mu);
+    sky += u_sunColor * smoothstep(0.9993, 0.9999, mu);
     float moon = smoothstep(0.9994, 0.9999, dot(rd, normalize(-u_sunDir)));
     sky += vec3(0.75, 0.8, 0.9) * moon * u_night;
-    if (u_night > 0.35 && h > 0.0) {
-        float s = step(0.997, hash21(floor(rd.xy * 180.0 + rd.z * 40.0)));
-        sky += vec3(s) * 0.35 * u_night * smoothstep(0.0, 0.4, h);
+    if (u_night > 0.35 && h > 0.05) {
+        vec3 cell = floor(rd * 220.0);
+        float s = step(0.996, hash21(cell.xy + cell.z * 0.17));
+        sky += vec3(s) * 0.55 * u_night * smoothstep(0.05, 0.45, h);
     }
-    float cloud = hash21(rd.xz / max(rd.y, 0.08) * 0.35 + vec2(u_time * 0.004, 0.0));
-    cloud = smoothstep(0.55, 0.85, cloud) * smoothstep(0.02, 0.25, rd.y);
-    sky = mix(sky, sky * vec3(0.86, 0.84, 0.8) + vec3(0.08), cloud * 0.35 * (1.0 - u_night));
-    vec2 q = uv - 0.5;
-    sky *= mix(1.0, 0.86, smoothstep(0.2, 0.75, dot(q, q)));
+    vec2 cuv = rd.xz / max(rd.y, 0.045) * 0.18 + vec2(u_time * 0.0025, 0.15);
+    float cl = vnoise(cuv) * 0.55 + vnoise(cuv * 2.15 + 4.0) * 0.45;
+    float cloud = smoothstep(0.4, 0.64, cl) * smoothstep(0.03, 0.26, rd.y);
+    vec3 cloudCol = mix(u_horizon, vec3(0.98, 0.97, 0.93), 0.7);
+    cloudCol *= 0.8 + 0.4 * max(mu, 0.0);
+    sky = mix(sky, cloudCol, cloud * 0.78 * (1.0 - u_night * 0.72));
+    sky = max(sky, vec3(0.0));
+    sky = sky * (2.51 * sky + 0.03) / (sky * (2.43 * sky + 0.59) + 0.14);
     fragColor = vec4(sky, 1.0);
 }
 "#

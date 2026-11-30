@@ -14,7 +14,7 @@ Det börjar som en vanlig skog. Bilens lyktor, en lång väg, sedan träd. Oron 
 
 ## Så spelar man
 
-Klicka på **Börja gå**. Musen tittar, `W A S D` går, `Shift` springer. Håll dig på stigen om du vill att den ska finnas kvar. Långt in bland träden räcker det att gå av och vända sig om.
+Klicka på **Börja gå**. På en dator tittar musen, `W A S D` går och `Shift` springer. På en telefon går vänster tumme, höger tumme tittar, och **Spring** håller farten. Håll dig på stigen om du vill att den ska finnas kvar. Långt in bland träden räcker det att gå av och vända sig om.
 
 ## Bygga
 

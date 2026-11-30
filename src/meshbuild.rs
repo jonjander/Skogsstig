@@ -7,6 +7,8 @@ use glam::Vec3;
 pub struct MeshData {
     pub verts: Vec<f32>,
     pub idx: Vec<u32>,
+    /// Two floats per vertex. Foliage cards use a real range; everything else stays at 0.
+    pub uv: Vec<f32>,
 }
 
 impl MeshData {
@@ -14,6 +16,7 @@ impl MeshData {
         Self {
             verts: Vec::new(),
             idx: Vec::new(),
+            uv: Vec::new(),
         }
     }
 
@@ -22,7 +25,14 @@ impl MeshData {
         self.verts.extend_from_slice(&[
             p.x, p.y, p.z, n.x, n.y, n.z, col[0], col[1], col[2], mat,
         ]);
+        self.uv.extend_from_slice(&[0.0, 0.0]);
         i
+    }
+
+    fn set_uv(&mut self, i: u32, uv: [f32; 2]) {
+        let o = i as usize * 2;
+        self.uv[o] = uv[0];
+        self.uv[o + 1] = uv[1];
     }
 
     fn tri(&mut self, a: u32, b: u32, c: u32) {
@@ -139,6 +149,7 @@ fn cylinder_y(m: &mut MeshData, c: Vec3, r: f32, h: f32, sides: i32, color: [f32
     }
 }
 
+#[allow(dead_code)]
 fn cone(m: &mut MeshData, c: Vec3, r: f32, h: f32, sides: i32, color: [f32; 3], mat: f32) {
     let apex = c + Vec3::Y * h;
     for i in 0..sides {
@@ -183,84 +194,186 @@ fn sphere(m: &mut MeshData, c: Vec3, r: f32, stacks: i32, slices: i32, color: [f
     }
 }
 
-pub fn spruce() -> MeshData {
+/// `volume` adds a second, narrower crown so a tree close by has some depth.
+pub fn spruce(volume: bool) -> MeshData {
     let mut m = MeshData::new();
-    let trunk = [0.34, 0.26, 0.18];
-    let leaf = [0.14, 0.24, 0.16];
-    cylinder_y(&mut m, Vec3::ZERO, 0.16, 2.3, 6, trunk, 4.0);
-    cone(&mut m, Vec3::new(0.0, 1.6, 0.0), 1.85, 2.8, 7, leaf, 4.0);
-    cone(&mut m, Vec3::new(0.0, 3.2, 0.0), 1.45, 2.5, 7, [0.16, 0.28, 0.18], 4.0);
-    cone(&mut m, Vec3::new(0.0, 4.7, 0.0), 1.05, 2.2, 6, [0.18, 0.30, 0.19], 4.0);
-    cone(&mut m, Vec3::new(0.0, 6.1, 0.0), 0.62, 1.8, 6, [0.22, 0.34, 0.22], 4.0);
+    let bark = [0.30, 0.21, 0.13];
+    cylinder_y(&mut m, Vec3::ZERO, 0.17, 1.7, 8, bark, 4.0);
+    cylinder_y(&mut m, Vec3::new(0.0, 1.65, 0.0), 0.10, 1.5, 6, [0.34, 0.25, 0.16], 4.0);
+    let leaf = [0.15, 0.28, 0.15];
+    let uv = [0.0, 0.0, 0.5, 1.0];
+    crown(&mut m, 0.35, 2.35, 7.7, 0.15, uv, leaf);
+    if volume {
+        crown(&mut m, 0.7, 1.7, 6.6, 0.7, uv, leaf);
+    }
     m
 }
 
-pub fn broadleaf() -> MeshData {
+pub fn broadleaf(volume: bool) -> MeshData {
     let mut m = MeshData::new();
-    let trunk = [0.36, 0.27, 0.18];
-    let leaf = [0.24, 0.36, 0.20];
-    cylinder_y(&mut m, Vec3::ZERO, 0.18, 3.1, 6, trunk, 4.0);
-    sphere(&mut m, Vec3::new(0.0, 4.3, 0.0), 1.7, 5, 7, leaf, 4.0);
-    sphere(&mut m, Vec3::new(0.7, 3.7, 0.3), 1.15, 4, 6, [0.28, 0.40, 0.22], 4.0);
-    sphere(&mut m, Vec3::new(-0.6, 3.8, -0.2), 1.05, 4, 6, [0.20, 0.34, 0.18], 4.0);
+    let trunk = [0.33, 0.24, 0.15];
+    cylinder_y(&mut m, Vec3::ZERO, 0.19, 2.6, 8, trunk, 4.0);
+    cylinder_y(&mut m, Vec3::new(0.0, 2.55, 0.0), 0.12, 1.2, 6, [0.40, 0.30, 0.20], 4.0);
+    let card = [0.20, 0.36, 0.16];
+    let uv = [0.5, 0.0, 1.0, 1.0];
+    crown(&mut m, 1.9, 2.15, 4.5, 0.2, uv, card);
+    if volume {
+        crown(&mut m, 2.35, 1.65, 3.6, 0.9, uv, card);
+    }
     m
+}
+
+fn crown(m: &mut MeshData, y: f32, half_w: f32, h: f32, spin: f32, uv: [f32; 4], color: [f32; 3]) {
+    for k in 0..3 {
+        let a = spin + k as f32 * std::f32::consts::TAU / 3.0;
+        let axis = Vec3::new(a.cos(), 0.0, a.sin());
+        foliage_quad(m, Vec3::new(0.0, y, 0.0), axis, half_w, h, uv, color);
+    }
+}
+
+fn foliage_quad(m: &mut MeshData, origin: Vec3, axis: Vec3, half_w: f32, h: f32, uv: [f32; 4], color: [f32; 3]) {
+    let bl = origin - axis * half_w;
+    let br = origin + axis * half_w;
+    let tr = br + Vec3::Y * h;
+    let tl = bl + Vec3::Y * h;
+    let n = (br - bl).cross(tr - bl).normalize_or_zero();
+    let n = if n.length_squared() < 0.1 { Vec3::Z } else { n };
+    let i0 = m.push(bl, n, color, 5.0);
+    let i1 = m.push(br, n, color, 5.0);
+    let i2 = m.push(tr, n, color, 5.0);
+    let i3 = m.push(tl, n, color, 5.0);
+    m.set_uv(i0, [uv[0], uv[1]]);
+    m.set_uv(i1, [uv[2], uv[1]]);
+    m.set_uv(i2, [uv[2], uv[3]]);
+    m.set_uv(i3, [uv[0], uv[3]]);
+    m.tri(i0, i1, i2);
+    m.tri(i0, i2, i3);
+}
+
+pub const FOLIAGE_SIZE: i32 = 512;
+
+/// Spruce on the left half, broadleaf on the right. Row 0 is the bottom of the texture.
+pub fn foliage_rgba() -> Vec<u8> {
+    let n = FOLIAGE_SIZE;
+    let mut img = vec![0u8; (n * n * 4) as usize];
+    for y in 0..n {
+        for x in 0..n {
+            let px = if x < n / 2 {
+                spruce_texel(x, y, n)
+            } else {
+                leaf_texel(x - n / 2, y, n)
+            };
+            let i = ((y * n + x) * 4) as usize;
+            img[i] = px[0];
+            img[i + 1] = px[1];
+            img[i + 2] = px[2];
+            img[i + 3] = px[3];
+        }
+    }
+    img
+}
+
+fn texel_hash(ix: i32, iy: i32) -> f32 {
+    let mut n = ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263);
+    n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+    (n as u32 as f32) * (1.0 / u32::MAX as f32)
+}
+
+fn spruce_texel(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let half = n / 2;
+    let u = x as f32 / (half - 1) as f32;
+    let v = y as f32 / (n - 1) as f32;
+    let bleed = [24, 42, 26, 0];
+    if v < 0.1 {
+        return bleed;
+    }
+    let vv = ((v - 0.1) / 0.9).clamp(0.0, 1.0);
+    let mut width = (1.0 - vv).powf(0.78) * 0.24;
+    let by = vv * 15.0;
+    let bfrac = by.fract();
+    let bi = by.floor() as i32;
+    let lump = (1.0 - (bfrac - 0.5).abs() * 1.7).clamp(0.0, 1.0);
+    let reach = 0.25 + 0.75 * texel_hash(bi, 11);
+    width += lump * reach * 0.11 * (0.35 + 0.65 * (1.0 - vv));
+    width += (texel_hash((u * 64.0) as i32, (vv * 180.0) as i32) - 0.45) * 0.02 * lump;
+    let dist = (u - 0.5).abs();
+    let edge = width - dist;
+    if edge <= 0.0 {
+        return bleed;
+    }
+    let feather = (edge / 0.022).clamp(0.0, 1.0);
+    let outness = (dist / width.max(0.001)).clamp(0.0, 1.0);
+    let streak = ((u * 160.0 + bi as f32 * 2.0).sin() * (vv * 70.0).cos()).abs();
+    let light = 0.62 + outness * 0.28 + streak * 0.14 + vv * 0.12;
+    let shade = 0.82 + 0.18 * outness;
+    let r = ((12.0 + light * 48.0) * shade).clamp(0.0, 255.0) as u8;
+    let g = ((28.0 + light * 96.0) * shade).clamp(0.0, 255.0) as u8;
+    let b = ((18.0 + light * 20.0) * shade).clamp(0.0, 255.0) as u8;
+    [r, g, b, (feather * 255.0) as u8]
+}
+
+fn leaf_texel(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let half = n / 2;
+    let u = x as f32 / (half - 1) as f32;
+    let v = y as f32 / (n - 1) as f32;
+    let dx = (u - 0.5) * 1.35;
+    let dy = (v - 0.5) * 1.45;
+    let ang = dy.atan2(dx);
+    let lobe = (ang * 7.0).sin() * 0.045 + (ang * 3.0).cos() * 0.025;
+    let nse = texel_hash((u * 28.0) as i32, (v * 28.0) as i32);
+    let rad = (dx * dx + dy * dy).sqrt();
+    let limit = 0.34 + lobe + (nse - 0.5) * 0.04;
+    let edge = limit - rad;
+    if edge <= 0.0 {
+        return [30, 52, 28, 0];
+    }
+    let feather = (edge / 0.035).clamp(0.0, 1.0);
+    let cluster = texel_hash((u * 14.0) as i32, (v * 14.0) as i32);
+    let vein = (ang * 5.0 + rad * 18.0).sin().abs();
+    let light = 0.55 + cluster * 0.35 + (1.0 - rad / limit.max(0.001)).clamp(0.0, 1.0) * 0.15;
+    let r = (22.0 + cluster * 36.0 + vein * 10.0).clamp(0.0, 255.0);
+    let g = ((58.0 + cluster * 80.0) * light).clamp(0.0, 255.0);
+    let b = (20.0 + cluster * 16.0).clamp(0.0, 255.0);
+    [r as u8, g as u8, b as u8, (feather * 255.0) as u8]
 }
 
 pub fn car() -> MeshData {
     let mut m = MeshData::new();
-    let body = [0.08, 0.10, 0.09];
-    let glass = [0.16, 0.20, 0.22];
-    let lamp = [1.0, 0.94, 0.78];
-    let tail = [0.85, 0.08, 0.05];
-    box_at(
-        &mut m,
-        Vec3::new(-0.86, 0.42, -2.15),
-        Vec3::new(0.86, 1.05, 2.05),
-        body,
-        4.0,
-    );
-    box_at(
-        &mut m,
-        Vec3::new(-0.78, 1.02, -1.15),
-        Vec3::new(0.78, 1.62, 0.85),
-        glass,
-        4.0,
-    );
-    box_at(
-        &mut m,
-        Vec3::new(-0.72, 0.72, 1.92),
-        Vec3::new(-0.28, 0.92, 2.12),
-        lamp,
-        2.0,
-    );
-    box_at(
-        &mut m,
-        Vec3::new(0.28, 0.72, 1.92),
-        Vec3::new(0.72, 0.92, 2.12),
-        lamp,
-        2.0,
-    );
-    box_at(
-        &mut m,
-        Vec3::new(-0.78, 0.62, -2.22),
-        Vec3::new(-0.28, 0.84, -2.08),
-        tail,
-        2.0,
-    );
-    box_at(
-        &mut m,
-        Vec3::new(0.28, 0.62, -2.22),
-        Vec3::new(0.78, 0.84, -2.08),
-        tail,
-        2.0,
-    );
-    let wheel = [0.05, 0.05, 0.055];
-    for (x, z) in [(-0.78, 1.28), (0.78, 1.28), (-0.78, -1.22), (0.78, -1.22)] {
+    let body = [0.04, 0.07, 0.05];
+    let glass = [0.10, 0.14, 0.16];
+    let lamp = [1.0, 0.95, 0.82];
+    let tail = [0.92, 0.08, 0.04];
+    let trim = [0.015, 0.016, 0.015];
+    let metal = [0.42, 0.43, 0.40];
+    box_at(&mut m, Vec3::new(-0.86, 0.34, -2.22), Vec3::new(0.86, 0.70, 2.02), body, 4.0);
+    box_at(&mut m, Vec3::new(-0.80, 0.66, -2.02), Vec3::new(0.80, 1.02, 1.35), body, 4.0);
+    box_at(&mut m, Vec3::new(-0.72, 0.78, 0.72), Vec3::new(0.72, 0.98, 1.92), body, 4.0);
+    box_at(&mut m, Vec3::new(-0.74, 0.98, -1.42), Vec3::new(0.74, 1.55, 0.48), glass, 4.0);
+    box_at(&mut m, Vec3::new(-0.66, 1.50, -1.28), Vec3::new(0.66, 1.64, 0.36), body, 4.0);
+    box_at(&mut m, Vec3::new(-0.84, 0.32, 1.92), Vec3::new(0.84, 0.50, 2.16), metal, 4.0);
+    box_at(&mut m, Vec3::new(-0.84, 0.32, -2.34), Vec3::new(0.84, 0.50, -2.12), metal, 4.0);
+    box_at(&mut m, Vec3::new(-0.38, 0.52, 2.02), Vec3::new(0.38, 0.76, 2.12), trim, 4.0);
+    box_at(&mut m, Vec3::new(-0.72, 0.70, 1.94), Vec3::new(-0.28, 0.90, 2.12), lamp, 2.0);
+    box_at(&mut m, Vec3::new(0.28, 0.70, 1.94), Vec3::new(0.72, 0.90, 2.12), lamp, 2.0);
+    box_at(&mut m, Vec3::new(-0.80, 0.58, -2.28), Vec3::new(-0.22, 0.86, -2.12), tail, 2.0);
+    box_at(&mut m, Vec3::new(0.22, 0.58, -2.28), Vec3::new(0.80, 0.86, -2.12), tail, 2.0);
+    box_at(&mut m, Vec3::new(-0.92, 0.92, 0.15), Vec3::new(-0.78, 1.08, 0.42), trim, 4.0);
+    box_at(&mut m, Vec3::new(0.78, 0.92, 0.15), Vec3::new(0.92, 1.08, 0.42), trim, 4.0);
+    let wheel = [0.04, 0.04, 0.045];
+    let hub = [0.35, 0.36, 0.34];
+    for (x, z) in [(-0.78, 1.25), (0.78, 1.25), (-0.78, -1.28), (0.78, -1.28)] {
         box_at(
             &mut m,
-            Vec3::new(x - 0.12, 0.08, z - 0.32),
-            Vec3::new(x + 0.12, 0.62, z + 0.32),
+            Vec3::new(x - 0.13, 0.06, z - 0.34),
+            Vec3::new(x + 0.13, 0.64, z + 0.34),
             wheel,
+            4.0,
+        );
+        box_at(
+            &mut m,
+            Vec3::new(x - 0.15, 0.22, z - 0.16),
+            Vec3::new(x + 0.15, 0.50, z + 0.16),
+            hub,
             4.0,
         );
     }
