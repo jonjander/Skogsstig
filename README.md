@@ -4,6 +4,8 @@ En första, spelbar prototyp. En landsväg, en skog, och en stig som slutar stä
 
 Spela: https://jonjander.github.io/Skogsstig/
 
+Filerna för sidan ligger på grenen `gh-pages`. Pages ska peka på den grenen och roten `/`.
+
 > Gå inte in i den skogen, en gång gick en man in där. Han gick och gick men kom ingenstans, när han vände sig om för att gå tillbaka så fanns där ingen stig. När han vände sig om igen så fanns där ingen fortsättning heller.
 
 ## Tempo
