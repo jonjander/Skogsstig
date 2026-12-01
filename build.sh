@@ -15,7 +15,11 @@ elif [ "$(uname -s)" = "Linux" ]; then
   if [ ! -x "$dest/wasm-bindgen" ]; then
     mkdir -p "$dest"
     url="https://github.com/rustwasm/wasm-bindgen/releases/download/${version}/wasm-bindgen-${version}-x86_64-unknown-linux-musl.tar.gz"
-    curl -fsSL "$url" | tar -xz -C "$dest" --strip-components=1
+    # GitHub release downloads fail now and then; crates.io is the slower fallback.
+    if ! (curl -fsSL --retry 3 "$url" | tar -xz -C "$dest" --strip-components=1); then
+      cargo install wasm-bindgen-cli --version "$version" --locked --root "$dest"
+      cp "$dest/bin/wasm-bindgen" "$dest/wasm-bindgen"
+    fi
   fi
   bindgen="$dest/wasm-bindgen"
 else
