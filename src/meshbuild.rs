@@ -194,41 +194,64 @@ fn sphere(m: &mut MeshData, c: Vec3, r: f32, stacks: i32, slices: i32, color: [f
     }
 }
 
-/// `volume` adds a second, narrower crown so a tree close by has some depth.
+/// Crossed cards of one soft fir. The crown feathers into its own trunk.
 pub fn spruce(volume: bool) -> MeshData {
     let mut m = MeshData::new();
-    let bark = [0.30, 0.21, 0.13];
-    cylinder_y(&mut m, Vec3::ZERO, 0.17, 1.7, 8, bark, 4.0);
-    cylinder_y(&mut m, Vec3::new(0.0, 1.65, 0.0), 0.10, 1.5, 6, [0.34, 0.25, 0.16], 4.0);
-    let leaf = [0.15, 0.28, 0.15];
     let uv = [0.0, 0.0, 0.5, 1.0];
-    crown(&mut m, 0.35, 2.35, 7.7, 0.15, uv, leaf);
-    if volume {
-        crown(&mut m, 0.7, 1.7, 6.6, 0.7, uv, leaf);
+    let color = [0.05, 0.09, 0.05];
+    let n = if volume { 3 } else { 2 };
+    for k in 0..n {
+        let a = 0.2 + k as f32 * std::f32::consts::PI / n as f32;
+        let axis = Vec3::new(a.cos(), 0.0, a.sin());
+        foliage_quad(&mut m, Vec3::ZERO, axis, 2.45, 13.0, uv, color);
     }
     m
 }
 
 pub fn broadleaf(volume: bool) -> MeshData {
     let mut m = MeshData::new();
-    let trunk = [0.33, 0.24, 0.15];
-    cylinder_y(&mut m, Vec3::ZERO, 0.19, 2.6, 8, trunk, 4.0);
-    cylinder_y(&mut m, Vec3::new(0.0, 2.55, 0.0), 0.12, 1.2, 6, [0.40, 0.30, 0.20], 4.0);
-    let card = [0.20, 0.36, 0.16];
-    let uv = [0.5, 0.0, 1.0, 1.0];
-    crown(&mut m, 1.9, 2.15, 4.5, 0.2, uv, card);
-    if volume {
-        crown(&mut m, 2.35, 1.65, 3.6, 0.9, uv, card);
+    let trunk = [0.36, 0.26, 0.16];
+    let uv = [0.5, 0.0, 0.75, 0.5];
+    if !volume {
+        cylinder_y(&mut m, Vec3::ZERO, 0.22, 3.1, 6, trunk, 4.0);
+        for k in 0..2 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.2;
+            let axis = Vec3::new(a.cos(), 0.0, a.sin());
+            foliage_quad(&mut m, Vec3::new(0.0, 2.1, 0.0), axis, 3.5, 6.8, uv, [0.18, 0.32, 0.14]);
+        }
+        return m;
+    }
+    cylinder_y(&mut m, Vec3::ZERO, 0.28, 3.8, 7, trunk, 4.0);
+    cylinder_y(
+        &mut m,
+        Vec3::new(0.0, 3.6, 0.0),
+        0.14,
+        1.6,
+        5,
+        [0.42, 0.32, 0.20],
+        4.0,
+    );
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::TAU / 8.0 + 0.15;
+        let y = 3.5 + (k % 3) as f32 * 0.95;
+        let axis = Vec3::new(a.cos(), 0.0, a.sin());
+        let origin = Vec3::new(a.cos() * 0.35, y, a.sin() * 0.35);
+        foliage_quad(&mut m, origin, axis, 1.85, 2.7, uv, [0.18, 0.34, 0.14]);
     }
     m
 }
 
-fn crown(m: &mut MeshData, y: f32, half_w: f32, h: f32, spin: f32, uv: [f32; 4], color: [f32; 3]) {
+/// Knee-high grass. Three crossed cards, a small patch of the foliage atlas.
+pub fn grass() -> MeshData {
+    let mut m = MeshData::new();
+    let uv = [0.75, 0.0, 1.0, 0.25];
+    let color = [0.24, 0.42, 0.16];
     for k in 0..3 {
-        let a = spin + k as f32 * std::f32::consts::TAU / 3.0;
+        let a = k as f32 * std::f32::consts::TAU / 3.0;
         let axis = Vec3::new(a.cos(), 0.0, a.sin());
-        foliage_quad(m, Vec3::new(0.0, y, 0.0), axis, half_w, h, uv, color);
+        foliage_quad(&mut m, Vec3::ZERO, axis, 0.34, 0.92, uv, color);
     }
+    m
 }
 
 fn foliage_quad(m: &mut MeshData, origin: Vec3, axis: Vec3, half_w: f32, h: f32, uv: [f32; 4], color: [f32; 3]) {
@@ -250,18 +273,28 @@ fn foliage_quad(m: &mut MeshData, origin: Vec3, axis: Vec3, half_w: f32, h: f32,
     m.tri(i0, i2, i3);
 }
 
-pub const FOLIAGE_SIZE: i32 = 512;
+pub const FOLIAGE_SIZE: i32 = 1024;
+pub const GROUND_LAYER: i32 = 512;
 
-/// Spruce on the left half, broadleaf on the right. Row 0 is the bottom of the texture.
+/// Left half is a far spruce. Right top is a branch fan. Right bottom is leaves, then grass.
+/// Row 0 is the bottom of the texture.
 pub fn foliage_rgba() -> Vec<u8> {
     let n = FOLIAGE_SIZE;
     let mut img = vec![0u8; (n * n * 4) as usize];
+    let half = n / 2;
+    let quarter = n / 4;
     for y in 0..n {
         for x in 0..n {
-            let px = if x < n / 2 {
-                spruce_texel(x, y, n)
+            let px = if x < half {
+                spruce_billboard(x, y, half, n)
+            } else if y >= half {
+                branch_fan(x - half, y - half, half, half)
+            } else if x < half + quarter {
+                leaf_cluster(x - half, y, quarter, half)
+            } else if y < quarter {
+                grass_tuft(x - half - quarter, y, quarter, quarter)
             } else {
-                leaf_texel(x - n / 2, y, n)
+                [28, 48, 26, 0]
             };
             let i = ((y * n + x) * 4) as usize;
             img[i] = px[0];
@@ -273,68 +306,235 @@ pub fn foliage_rgba() -> Vec<u8> {
     img
 }
 
+/// One repeating ground material. 0 grass, 1 needle duff, 2 dirt, 3 asphalt.
+pub fn ground_layer(kind: u8) -> Vec<u8> {
+    let n = GROUND_LAYER;
+    let mut img = vec![0u8; (n * n * 4) as usize];
+    for y in 0..n {
+        for x in 0..n {
+            let px = match kind {
+                0 => grass_mat(x, y, n),
+                1 => duff_mat(x, y, n),
+                2 => dirt_mat(x, y, n),
+                _ => asphalt_mat(x, y, n),
+            };
+            let i = ((y * n + x) * 4) as usize;
+            img[i] = px[0];
+            img[i + 1] = px[1];
+            img[i + 2] = px[2];
+            img[i + 3] = px[3];
+        }
+    }
+    img
+}
+
+fn rgba(r: f32, g: f32, b: f32, a: f32) -> [u8; 4] {
+    let c = |v: f32| v.clamp(0.0, 255.0) as u8;
+    [c(r), c(g), c(b), c(a.clamp(0.0, 1.0) * 255.0)]
+}
+
 fn texel_hash(ix: i32, iy: i32) -> f32 {
     let mut n = ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263);
     n = (n ^ (n >> 13)).wrapping_mul(1274126177);
     (n as u32 as f32) * (1.0 / u32::MAX as f32)
 }
 
-fn spruce_texel(x: i32, y: i32, n: i32) -> [u8; 4] {
-    let half = n / 2;
-    let u = x as f32 / (half - 1) as f32;
-    let v = y as f32 / (n - 1) as f32;
-    let bleed = [24, 42, 26, 0];
-    if v < 0.1 {
+fn spruce_billboard(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
+    let u = x as f32 / (w - 1) as f32;
+    let v = y as f32 / (h - 1) as f32;
+    let bleed = [8, 16, 10, 0];
+    if v < 0.16 && (u - 0.5).abs() < 0.018 {
+        return rgba(34.0, 20.0, 11.0, 1.0);
+    }
+    if v < 0.06 {
         return bleed;
     }
-    let vv = ((v - 0.1) / 0.9).clamp(0.0, 1.0);
-    let mut width = (1.0 - vv).powf(0.78) * 0.24;
-    let by = vv * 15.0;
-    let bfrac = by.fract();
-    let bi = by.floor() as i32;
-    let lump = (1.0 - (bfrac - 0.5).abs() * 1.7).clamp(0.0, 1.0);
-    let reach = 0.25 + 0.75 * texel_hash(bi, 11);
-    width += lump * reach * 0.11 * (0.35 + 0.65 * (1.0 - vv));
-    width += (texel_hash((u * 64.0) as i32, (vv * 180.0) as i32) - 0.45) * 0.02 * lump;
+    let vv = ((v - 0.06) / 0.94).clamp(0.0, 1.0);
+    let nse = noise_tile(u * 1.6, vv * 2.4, 6);
+    let fine = noise_tile(u * 5.0, vv * 8.0, 14);
+    let half = ((1.0 - vv).powf(0.62) * 0.36 + 0.015) * (0.78 + 0.38 * nse);
     let dist = (u - 0.5).abs();
-    let edge = width - dist;
+    let edge = half - dist;
     if edge <= 0.0 {
         return bleed;
     }
-    let feather = (edge / 0.022).clamp(0.0, 1.0);
-    let outness = (dist / width.max(0.001)).clamp(0.0, 1.0);
-    let streak = ((u * 160.0 + bi as f32 * 2.0).sin() * (vv * 70.0).cos()).abs();
-    let light = 0.62 + outness * 0.28 + streak * 0.14 + vv * 0.12;
-    let shade = 0.82 + 0.18 * outness;
-    let r = ((12.0 + light * 48.0) * shade).clamp(0.0, 255.0) as u8;
-    let g = ((28.0 + light * 96.0) * shade).clamp(0.0, 255.0) as u8;
-    let b = ((18.0 + light * 20.0) * shade).clamp(0.0, 255.0) as u8;
-    [r, g, b, (feather * 255.0) as u8]
+    let feather = (edge / 0.06).clamp(0.0, 1.0);
+    let alpha = feather * (0.9 + 0.1 * fine);
+    if alpha < 0.08 {
+        return bleed;
+    }
+    let outness = (dist / half.max(0.02)).clamp(0.0, 1.0);
+    let light = 0.18 + outness * 0.72 + fine * 0.16 + vv * 0.08;
+    let shade = 0.42 + 0.58 * outness;
+    rgba(
+        (4.0 + light * 16.0) * shade,
+        (8.0 + light * 42.0) * shade,
+        (6.0 + light * 10.0) * shade,
+        alpha,
+    )
 }
 
-fn leaf_texel(x: i32, y: i32, n: i32) -> [u8; 4] {
-    let half = n / 2;
-    let u = x as f32 / (half - 1) as f32;
-    let v = y as f32 / (n - 1) as f32;
-    let dx = (u - 0.5) * 1.35;
-    let dy = (v - 0.5) * 1.45;
-    let ang = dy.atan2(dx);
-    let lobe = (ang * 7.0).sin() * 0.045 + (ang * 3.0).cos() * 0.025;
-    let nse = texel_hash((u * 28.0) as i32, (v * 28.0) as i32);
-    let rad = (dx * dx + dy * dy).sqrt();
-    let limit = 0.34 + lobe + (nse - 0.5) * 0.04;
-    let edge = limit - rad;
-    if edge <= 0.0 {
-        return [30, 52, 28, 0];
+fn branch_fan(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
+    let u = x as f32 / (w - 1) as f32;
+    let v = y as f32 / (h - 1) as f32;
+    let bleed = [8, 16, 10, 0];
+    let across = (v - 0.5).abs();
+    let n1 = noise_tile(u * 2.4, v * 1.8, 7);
+    let n2 = noise_tile(u * 6.0, v * 5.0, 15);
+    let half = 0.46 * (1.0 - u * 0.78) * (0.72 + 0.45 * n1);
+    let edge = half - across;
+    if edge <= 0.0 || u < 0.02 || u > 0.97 {
+        return bleed;
     }
-    let feather = (edge / 0.035).clamp(0.0, 1.0);
-    let cluster = texel_hash((u * 14.0) as i32, (v * 14.0) as i32);
-    let vein = (ang * 5.0 + rad * 18.0).sin().abs();
-    let light = 0.55 + cluster * 0.35 + (1.0 - rad / limit.max(0.001)).clamp(0.0, 1.0) * 0.15;
-    let r = (22.0 + cluster * 36.0 + vein * 10.0).clamp(0.0, 255.0);
-    let g = ((58.0 + cluster * 80.0) * light).clamp(0.0, 255.0);
-    let b = (20.0 + cluster * 16.0).clamp(0.0, 255.0);
-    [r as u8, g as u8, b as u8, (feather * 255.0) as u8]
+    let feather = (edge / 0.09).clamp(0.0, 1.0);
+    let streak = (v * 36.0 + n2 * 5.0).sin() * 0.5 + 0.5;
+    let alpha = feather * (0.5 + 0.5 * streak) * (0.62 + 0.38 * n1);
+    if alpha < 0.07 {
+        return bleed;
+    }
+    let outer = (across / half.max(0.04)).clamp(0.0, 1.0);
+    let light = 0.3 + u * 0.28 + (1.0 - outer) * 0.22 + streak * 0.16;
+    rgba(7.0 + light * 20.0, 18.0 + light * 58.0, 10.0 + light * 14.0, alpha)
+}
+
+fn leaf_cluster(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
+    let u = x as f32 / (w - 1) as f32;
+    let v = y as f32 / (h - 1) as f32;
+    let bleed = [26, 44, 24, 0];
+    let mut alpha = 0.0;
+    let mut shade = 0.5;
+    for i in 0..8 {
+        let cx = 0.22 + texel_hash(i, 1) * 0.56;
+        let cy = 0.16 + texel_hash(i, 2) * 0.66;
+        let rx = 0.18 + texel_hash(i, 3) * 0.14;
+        let ry = 0.16 + texel_hash(i, 4) * 0.16;
+        let dx = (u - cx) / rx;
+        let dy = (v - cy) / ry;
+        let d = (dx * dx + dy * dy).sqrt();
+        let a = 1.0 - terrain::smoothstep(0.62, 1.0, d);
+        if a > alpha {
+            alpha = a;
+            shade = 0.42 + texel_hash(i, 6) * 0.5 + (1.0 - d).clamp(0.0, 1.0) * 0.12;
+        }
+    }
+    if alpha < 0.05 {
+        return bleed;
+    }
+    let vein = ((u * 28.0).sin() * (v * 22.0).cos()).abs();
+    rgba(16.0 + shade * 26.0 + vein * 6.0, 32.0 + shade * 44.0, 14.0 + shade * 10.0, alpha)
+}
+
+fn grass_tuft(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
+    let u = x as f32 / (w - 1) as f32;
+    let v = y as f32 / (h - 1) as f32;
+    let bleed = [36, 64, 28, 0];
+    let mut alpha = 0.0;
+    let mut light = 0.5;
+    for i in 0..7 {
+        let cx = 0.1 + i as f32 * 0.125 + texel_hash(i, 3) * 0.03;
+        let lean = (texel_hash(i, 9) - 0.5) * 0.22;
+        let halfw = 0.03 + texel_hash(i, 4) * 0.018;
+        let tip = 0.7 + texel_hash(i, 5) * 0.28;
+        let cu = cx + lean * v;
+        let in_w = 1.0 - terrain::smoothstep(halfw * 0.2, halfw, (u - cu).abs());
+        let in_h = terrain::smoothstep(0.0, 0.06, v) * (1.0 - terrain::smoothstep(tip - 0.1, tip, v));
+        let b = in_w * in_h;
+        if b > alpha {
+            alpha = b;
+            light = 0.4 + v * 0.6;
+        }
+    }
+    if alpha < 0.04 {
+        return bleed;
+    }
+    rgba(36.0 + light * 55.0, 88.0 + light * 100.0, 28.0 + light * 22.0, alpha)
+}
+
+fn noise_tile(u: f32, v: f32, period: i32) -> f32 {
+    let x = u * period as f32;
+    let y = v * period as f32;
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let sx = fx * fx * (3.0 - 2.0 * fx);
+    let sy = fy * fy * (3.0 - 2.0 * fy);
+    let h = |ix: i32, iy: i32| texel_hash(ix.rem_euclid(period), iy.rem_euclid(period));
+    let a = h(x0, y0);
+    let b = h(x0 + 1, y0);
+    let c = h(x0, y0 + 1);
+    let d = h(x0 + 1, y0 + 1);
+    a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
+}
+
+fn grass_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let u = x as f32 / n as f32;
+    let v = y as f32 / n as f32;
+    let soil = noise_tile(u, v, 5);
+    let fine = noise_tile(u, v, 18);
+    let mut r = 34.0 + soil * 16.0 + fine * 8.0;
+    let mut g = 52.0 + soil * 20.0 + fine * 10.0;
+    let b = 22.0 + soil * 8.0;
+    let hgt = 0.42 + fine * 0.05;
+    let moss = terrain::smoothstep(0.6, 0.82, noise_tile(u + 0.2, v + 0.1, 4));
+    r = terrain::lerp(r, 28.0, moss * 0.4);
+    g = terrain::lerp(g, 58.0, moss * 0.4);
+    rgba(r, g, b, hgt)
+}
+
+fn duff_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let u = x as f32 / n as f32;
+    let v = y as f32 / n as f32;
+    let nse = noise_tile(u, v, 7);
+    let fine = noise_tile(u, v, 21);
+    let mut r = 48.0 + nse * 22.0;
+    let mut g = 36.0 + nse * 14.0;
+    let mut b = 18.0 + nse * 8.0;
+    let mut hgt = 0.42 + fine * 0.05;
+    let needle = (u * 28.0 * std::f32::consts::TAU + v * 6.0).sin().abs() > 0.78 && fine > 0.4;
+    if needle {
+        r *= 0.75;
+        g *= 0.72;
+        b *= 0.7;
+        hgt += 0.05;
+    }
+    let moss = terrain::smoothstep(0.55, 0.8, noise_tile(u + 0.3, v, 4));
+    r = terrain::lerp(r, 30.0, moss * 0.45);
+    g = terrain::lerp(g, 52.0, moss * 0.5);
+    rgba(r, g, b, hgt)
+}
+
+fn dirt_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let u = x as f32 / n as f32;
+    let v = y as f32 / n as f32;
+    let nse = noise_tile(u, v, 6);
+    let grit = noise_tile(u, v, 16);
+    let mut r = 64.0 + nse * 16.0;
+    let mut g = 52.0 + nse * 12.0;
+    let mut b = 32.0 + nse * 8.0;
+    let mut hgt = 0.44 + grit * 0.05;
+    if grit > 0.74 {
+        let chip = 0.45 + texel_hash(x.rem_euclid(64), y.rem_euclid(64)) * 0.3;
+        r = terrain::lerp(r, 130.0 * chip, 0.4);
+        g = terrain::lerp(g, 118.0 * chip, 0.4);
+        b = terrain::lerp(b, 96.0 * chip, 0.4);
+        hgt += 0.04;
+    }
+    rgba(r, g, b, hgt)
+}
+
+fn asphalt_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let u = x as f32 / n as f32;
+    let v = y as f32 / n as f32;
+    let nse = noise_tile(u, v, 10);
+    let grit = noise_tile(u, v, 28);
+    let mut shade = 28.0 + nse * 10.0 + grit * 6.0;
+    if grit > 0.84 {
+        shade += 10.0 + texel_hash(x.rem_euclid(48), y.rem_euclid(48)) * 8.0;
+    }
+    shade += (u * 12.0 * std::f32::consts::TAU).sin() * 1.2;
+    let _ = v;
+    rgba(shade, shade * 1.01, shade * 1.03, 0.5 + nse * 0.03)
 }
 
 pub fn car() -> MeshData {
@@ -388,81 +588,85 @@ pub fn road_props(shape: &Shape) -> MeshData {
     let mut m = MeshData::new();
     let wood = [0.38, 0.30, 0.20];
     let pole = [0.25, 0.26, 0.27];
-    // Fence along the left shoulder, ordinary pasture.
-    let mut z = 16.0;
-    while z < 230.0 {
-        let (rx, rz) = terrain::spine_right(z);
-        let x = terrain::spine_x(z) - rx * 6.4;
-        let zz = z - rz * 6.4;
-        let y = y_at(shape, x, zz);
+    let wire = [0.08, 0.08, 0.09];
+    // Pasture fence on the south shoulder. The road runs east-west and does not stop.
+    let z = -9.4;
+    let mut x = -260.0;
+    let mut prev: Option<(f32, f32)> = None;
+    while x < 320.0 {
+        let y = y_at(shape, x, z);
         beam(
             &mut m,
-            Vec3::new(x, y, zz),
-            Vec3::new(x, y + 0.95, zz),
-            0.06,
+            Vec3::new(x, y, z),
+            Vec3::new(x, y + 1.05, z),
+            0.055,
             wood,
             4.0,
         );
-        if z > 20.0 {
-            let zp = z - 14.0;
-            let (rx2, rz2) = terrain::spine_right(zp);
-            let xp = terrain::spine_x(zp) - rx2 * 6.4;
-            let zzp = zp - rz2 * 6.4;
-            let yp = y_at(shape, xp, zzp);
+        if let Some((px, py)) = prev {
             beam(
                 &mut m,
-                Vec3::new(xp, yp + 0.72, zzp),
-                Vec3::new(x, y + 0.72, zz),
-                0.035,
+                Vec3::new(px, py + 0.78, z),
+                Vec3::new(x, y + 0.78, z),
+                0.03,
                 wood,
                 4.0,
             );
         }
-        z += 14.0;
+        prev = Some((x, y));
+        x += 12.0;
     }
-    // A few power poles. Country road, not a warning.
-    z = -10.0;
-    while z < 210.0 {
-        let (rx, rz) = terrain::spine_right(z);
-        let x = terrain::spine_x(z) - rx * 8.5;
-        let zz = z - rz * 8.5;
-        let y = y_at(shape, x, zz);
+    // Power poles and a wire, south of the road, continuing through the crossing.
+    x = -220.0;
+    prev = None;
+    let pz = -13.2;
+    while x < 280.0 {
+        let y = y_at(shape, x, pz);
         beam(
             &mut m,
-            Vec3::new(x, y, zz),
-            Vec3::new(x, y + 7.2, zz),
+            Vec3::new(x, y, pz),
+            Vec3::new(x, y + 8.4, pz),
             0.09,
             pole,
             4.0,
         );
         beam(
             &mut m,
-            Vec3::new(x - rx * 0.9, y + 6.5, zz - rz * 0.9),
-            Vec3::new(x + rx * 0.9, y + 6.5, zz + rz * 0.9),
-            0.05,
+            Vec3::new(x, y + 7.7, pz - 0.85),
+            Vec3::new(x, y + 7.7, pz + 0.85),
+            0.045,
             pole,
             4.0,
         );
-        z += 36.0;
+        if let Some((px, py)) = prev {
+            beam(
+                &mut m,
+                Vec3::new(px, py + 7.55, pz),
+                Vec3::new(x, y + 7.55, pz),
+                0.015,
+                wire,
+                4.0,
+            );
+        }
+        prev = Some((x, y));
+        x += 48.0;
     }
-    // Mailbox, faded red, on the right.
-    let mz = 62.0;
-    let (rx, rz) = terrain::spine_right(mz);
-    let mx = terrain::spine_x(mz) + rx * 5.3;
-    let mzz = mz + rz * 5.3;
-    let my = y_at(shape, mx, mzz);
+    // Faded mailbox where the path leaves the road.
+    let mx = 7.4;
+    let mz = 6.6;
+    let my = y_at(shape, mx, mz);
     beam(
         &mut m,
-        Vec3::new(mx, my, mzz),
-        Vec3::new(mx, my + 1.05, mzz),
-        0.05,
+        Vec3::new(mx, my, mz),
+        Vec3::new(mx, my + 1.15, mz),
+        0.045,
         wood,
         4.0,
     );
     box_at(
         &mut m,
-        Vec3::new(mx - 0.22, my + 0.95, mzz - 0.16),
-        Vec3::new(mx + 0.28, my + 1.28, mzz + 0.16),
+        Vec3::new(mx - 0.26, my + 1.0, mz - 0.16),
+        Vec3::new(mx + 0.22, my + 1.36, mz + 0.16),
         [0.45, 0.16, 0.13],
         4.0,
     );

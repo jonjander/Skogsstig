@@ -212,3 +212,16 @@ blockquote p {
 @media (pointer: fine) and (min-width: 900px) {
   #phone { bottom: 1.2rem; }
 }
+#build {
+  position: fixed;
+  top: calc(0.4rem + env(safe-area-inset-top));
+  left: calc(0.55rem + env(safe-area-inset-left));
+  z-index: 8;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+  color: rgba(244, 239, 230, 0.82);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}

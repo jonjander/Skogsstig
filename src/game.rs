@@ -106,7 +106,8 @@ struct Sim {
     demo: bool,
     turn: f32,
     bob: f32,
-    car_z: f32,
+    intro_yaw: f32,
+    car_x: f32,
     car_speed: f32,
     car_delay: f32,
     stage2_time: f32,
@@ -610,7 +611,7 @@ impl Sim {
     fn open(demo: Option<&str>, hide_ui: bool, hud: bool) -> Self {
         let mut fate = Fate::new();
         let x;
-        let mut z;
+        let z;
         let yaw;
         let pitch;
         let started;
@@ -619,17 +620,15 @@ impl Sim {
         let mut formed = false;
         let mut align = 1.0;
         let mut stage2_time = 0.0;
-        let mut car_z = -18.0;
+        let mut car_x = -64.0;
         match demo {
             Some("road") => {
-                z = 90.0;
-                let (rx, rz) = terrain::spine_right(z);
-                x = terrain::spine_x(z) + rx * 1.2;
-                z += rz * 1.2;
-                yaw = terrain::yaw_of(terrain::spine_tangent(90.0));
-                pitch = 0.0;
+                x = -22.0;
+                z = 4.8;
+                yaw = 1.05;
+                pitch = -0.07;
                 started = true;
-                car_z = 240.0;
+                car_x = 52.0;
             }
             Some("forest") => {
                 z = 560.0;
@@ -637,7 +636,7 @@ impl Sim {
                 yaw = terrain::yaw_of(terrain::spine_tangent(z));
                 pitch = 0.0;
                 started = true;
-                car_z = 400.0;
+                car_x = 400.0;
             }
             Some("tower") => {
                 let m = terrain::marks();
@@ -648,7 +647,7 @@ impl Sim {
                 yaw = terrain::yaw_of(dir);
                 pitch = -0.08;
                 started = true;
-                car_z = 400.0;
+                car_x = 400.0;
             }
             Some("cabin") => {
                 let m = terrain::marks();
@@ -660,7 +659,7 @@ impl Sim {
                 yaw = terrain::yaw_of(m.cabin - stand);
                 pitch = 0.02;
                 started = true;
-                car_z = 400.0;
+                car_x = 400.0;
             }
             Some("lost") => {
                 fate.stage = 1;
@@ -671,7 +670,7 @@ impl Sim {
                 yaw = terrain::yaw_of(-terrain::spine_tangent(z));
                 pitch = -0.06;
                 started = true;
-                car_z = 400.0;
+                car_x = 400.0;
             }
             Some("fire") => {
                 fate.stage = 2;
@@ -689,7 +688,7 @@ impl Sim {
                 yaw = terrain::yaw_of(m.fire - stand);
                 pitch = -0.04;
                 started = true;
-                car_z = 400.0;
+                car_x = 400.0;
             }
             Some("silhouette") => {
                 fate.stage = 2;
@@ -705,17 +704,17 @@ impl Sim {
                 yaw = m.vista_yaw;
                 pitch = 0.04;
                 started = true;
-                car_z = 400.0;
+                car_x = 400.0;
             }
             _ => {
-                let (rx, rz) = terrain::spine_right(0.0);
-                x = terrain::spine_x(0.0) + rx * 4.5;
-                z = rz * 4.5;
-                yaw = std::f32::consts::PI;
-                pitch = -0.03;
+                x = -48.0;
+                z = 3.15;
+                yaw = terrain::yaw_of(Vec2::new(-64.0 - x, -1.55 - z));
+                pitch = 0.02;
                 started = false;
             }
         }
+        let intro_yaw = yaw;
         let shape = Shape::make(1, fate.z0, fate.z1);
         let demo_set = demo.is_some();
         Self {
@@ -733,7 +732,8 @@ impl Sim {
             demo: demo_set && demo != Some("title"),
             turn: if started { 1.0 } else { 0.0 },
             bob: 0.0,
-            car_z,
+            intro_yaw,
+            car_x,
             car_speed: 0.0,
             car_delay: 0.0,
             stage2_time,
@@ -785,10 +785,11 @@ impl Sim {
         }
         if self.started && !frozen {
             if self.turn < 1.0 && mouse < 3.0 {
-                self.turn = (self.turn + dt / 2.4).min(1.0);
+                self.turn = (self.turn + dt / 2.6).min(1.0);
                 let s = terrain::smoothstep(0.0, 1.0, self.turn);
-                self.yaw = std::f32::consts::PI * (1.0 - s);
-                self.pitch = -0.03 * (1.0 - s);
+                let to = std::f32::consts::FRAC_PI_2;
+                self.yaw = self.intro_yaw + (to - self.intro_yaw) * s;
+                self.pitch = terrain::lerp(0.02, -0.04, s);
             } else {
                 self.turn = 1.0;
                 if locked || self.demo || self.touch {
@@ -838,6 +839,7 @@ impl Sim {
             if self.fate.stage >= 2 {
                 self.stage2_time += dt;
             }
+            self.time += dt;
             self.play_t += dt;
             if moved > 0.02 {
                 self.bob += moved * 1.7;
@@ -899,29 +901,26 @@ impl Sim {
     }
 
     fn drive_car(&mut self, dt: f32) {
-        if self.car_z > 290.0 {
+        if self.car_x > 260.0 {
             return;
         }
         self.car_delay += dt;
-        if self.car_delay < 1.0 {
+        if self.car_delay < 1.15 {
             return;
         }
-        let accel = if self.car_z < 30.0 { 7.0 } else { 16.0 };
-        self.car_speed = (self.car_speed + accel * dt).min(22.0);
-        self.car_z += self.car_speed * dt;
+        let accel = if self.car_x < 10.0 { 8.0 } else { 13.0 };
+        self.car_speed = (self.car_speed + accel * dt).min(18.0);
+        self.car_x += self.car_speed * dt;
     }
 
     fn car_pose(&self) -> Option<(Vec3, f32)> {
-        if self.car_z > 280.0 {
+        if self.car_x > 240.0 {
             return None;
         }
-        let z = self.car_z;
-        let (rx, rz) = terrain::spine_right(z);
-        let x = terrain::spine_x(z) + rx * 1.45;
-        let zz = z + rz * 1.45;
-        let y = terrain::sample_height(x, zz, &self.shape);
-        let yaw = terrain::yaw_of(terrain::spine_tangent(z));
-        Some((Vec3::new(x, y, zz), yaw))
+        let x = self.car_x;
+        let z = -1.55;
+        let y = terrain::sample_height(x, z, &self.shape);
+        Some((Vec3::new(x, y, z), std::f32::consts::FRAC_PI_2))
     }
 
     fn push_from_car(&mut self) {
@@ -1209,7 +1208,7 @@ impl Sim {
             phone,
             fade,
             speed: self.speed,
-            on_road: terrain::on_path(self.x, self.z) && self.z < 260.0,
+            on_road: terrain::on_asphalt(self.x, self.z) && !terrain::on_path(self.x, self.z),
             car_dist,
             car_on: car.is_some(),
             fire_dist: fire_d,
@@ -1391,28 +1390,28 @@ fn light_for(elev: f32) -> Light {
     let scale = terrain::lerp(terrain::lerp(0.85, 1.2, terrain::smoothstep(-0.02, 0.5, elev)), 0.28, night);
     sun = [sun[0] * scale, sun[1] * scale, sun[2] * scale];
     let sky = mix3(
-        mix3([0.46, 0.50, 0.46], [0.64, 0.72, 0.74], day),
-        [0.12, 0.14, 0.18],
+        mix3([0.42, 0.52, 0.62], [0.62, 0.74, 0.82], day),
+        [0.10, 0.12, 0.18],
         night,
     );
     let ground = mix3(
-        mix3([0.30, 0.32, 0.24], [0.40, 0.42, 0.32], day),
-        [0.07, 0.08, 0.09],
+        mix3([0.28, 0.26, 0.20], [0.38, 0.40, 0.30], day),
+        [0.06, 0.07, 0.08],
         night,
     );
     let fog = mix3(
-        mix3([0.78, 0.74, 0.66], [0.80, 0.84, 0.82], day),
-        [0.16, 0.18, 0.22],
+        mix3([0.78, 0.62, 0.48], [0.70, 0.80, 0.84], day),
+        [0.12, 0.14, 0.20],
         night,
     );
     let top = mix3(
-        mix3([0.55, 0.58, 0.62], [0.58, 0.72, 0.84], day),
-        [0.04, 0.06, 0.10],
+        mix3([0.28, 0.44, 0.74], [0.42, 0.64, 0.90], day),
+        [0.02, 0.04, 0.09],
         night,
     );
     let horizon = mix3(
-        mix3([0.86, 0.68, 0.50], [0.78, 0.84, 0.78], day),
-        [0.18, 0.20, 0.24],
+        mix3([0.96, 0.55, 0.30], [0.70, 0.80, 0.78], day),
+        [0.14, 0.16, 0.22],
         night,
     );
     Light {

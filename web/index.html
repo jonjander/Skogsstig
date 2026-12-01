@@ -8,10 +8,11 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Skogsstig</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=r4">
 </head>
 <body>
   <canvas id="c"></canvas>
+  <p id="build">r4</p>
   <div id="fade"></div>
   <div id="title">
     <p class="kicker">Skogsstig</p>
@@ -32,7 +33,7 @@
   <p id="debug" hidden></p>
   <p id="fail" hidden>WebGL2 saknas i den här webbläsaren.</p>
   <script type="module">
-    import init from "./skogsstig.js";
+    import init from "./skogsstig.js?v=r4";
     init().catch((err) => {
       const fail = document.getElementById("fail");
       fail.hidden = false;

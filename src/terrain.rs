@@ -1,6 +1,7 @@
 //! Geography, the path, and the slow way the forest stops adding up.
 //!
-//! The road and the early forest are ordinary. The path only gives way once
+//! The country road runs east-west and keeps going through the crossing.
+//! The forest path leaves it toward the north. The path only gives way once
 //! the player is deep among the trees and has actually left it. Landmarks stay
 //! put; the worn ground and the trees behind you do not.
 
@@ -9,6 +10,8 @@ use glam::Vec2;
 pub const CYCLE: f32 = 520.0;
 pub const ARM_Z: f32 = 700.0;
 pub const WATER_Y: f32 = 4.4;
+/// Asphalt half-width of the country road. The road lies on z = 0 and runs along x.
+pub const ROAD_HALF: f32 = 3.45;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Marks {
@@ -247,8 +250,29 @@ pub fn sample_height(x: f32, z: f32, shape: &Shape) -> f32 {
     let look = Vec2::new(shape.marks.vista_yaw.sin(), shape.marks.vista_yaw.cos());
     let cluster = shape.marks.vista + look * 22.0;
     y = flatten_disc(y, x, z, cluster, 16.0, shape.vista_y);
+    y = flatten_road(y, x, z, shape);
     y = flatten_path(y, x, z, shape);
     y
+}
+
+fn road_height(x: f32, shape: &Shape) -> f32 {
+    let mut acc = 0.0;
+    for dx in [-18.0, 0.0, 18.0] {
+        acc += relief(x + dx, 0.0, shape.salt, shape.marks);
+    }
+    acc / 3.0
+}
+
+fn flatten_road(y: f32, x: f32, z: f32, shape: &Shape) -> f32 {
+    if x.abs() > 760.0 {
+        return y;
+    }
+    let dz = z.abs();
+    if dz > 16.0 {
+        return y;
+    }
+    let t = smoothstep(16.0, 3.2, dz) * smoothstep(760.0, 680.0, x.abs());
+    lerp(y, road_height(x, shape), t)
 }
 
 fn flatten_disc(y: f32, x: f32, z: f32, c: Vec2, r: f32, target: f32) -> f32 {
@@ -258,17 +282,20 @@ fn flatten_disc(y: f32, x: f32, z: f32, c: Vec2, r: f32, target: f32) -> f32 {
 }
 
 fn flatten_path(y: f32, x: f32, z: f32, shape: &Shape) -> f32 {
-    if z <= shape.z0 || z >= shape.z1 {
+    // The dirt path leaves the road toward the north. It is not the road.
+    if z < 4.0 || z <= shape.z0 || z >= shape.z1 {
         return y;
     }
     let sx = spine_x(z);
     let d = (x - sx).abs();
-    let half = if z < 250.0 { 11.0 } else { 4.4 };
+    let half = 3.4;
     if d > half {
         return y;
     }
-    let t = smoothstep(half, half * 0.28, d);
-    let target = spine_height(z, shape);
+    let t = smoothstep(half, half * 0.32, d);
+    let mut target = spine_height(z, shape);
+    let meet = smoothstep(40.0, 6.0, z);
+    target = lerp(target, road_height(sx, shape), meet);
     lerp(y, target, t)
 }
 
@@ -289,21 +316,21 @@ pub fn dist_to_spine(x: f32, z: f32) -> f32 {
 }
 
 pub fn on_path(x: f32, z: f32) -> bool {
-    let d = dist_to_spine(x, z);
-    if z < 260.0 {
-        d < 7.5
-    } else if z < 320.0 {
-        d < lerp(7.5, 2.5, (z - 260.0) / 60.0)
-    } else {
-        d < 2.5
-    }
+    z > 4.0 && dist_to_spine(x, z) < 2.3
+}
+
+pub fn on_asphalt(x: f32, z: f32) -> bool {
+    z.abs() < ROAD_HALF && x.abs() < 700.0
 }
 
 /// 0 in the fields, 1 in closed forest. Clearings stay open around places.
 pub fn forest_mask(x: f32, z: f32, shape: &Shape) -> f32 {
     let m = shape.marks;
-    let mut mask = smoothstep(240.0, 520.0, z);
-    mask *= 0.25 + 0.75 * smoothstep(0.32, 0.68, fbm(x, z, 0.01, 3, 2));
+    // Open country along the road. The forest stands on the north side, where the path goes.
+    let north = smoothstep(8.0, 18.0, z);
+    let depth = smoothstep(14.0, 130.0, z);
+    let mut mask = north * (0.78 + 0.22 * depth);
+    mask *= 0.22 + 0.78 * smoothstep(0.28, 0.62, fbm(x, z, 0.01, 3, 2));
     mask *= smoothstep(7.0, 20.0, Vec2::new(x, z).distance(m.fire));
     mask *= smoothstep(16.0, 30.0, Vec2::new(x, z).distance(m.cabin));
     mask *= smoothstep(6.0, 18.0, Vec2::new(x, z).distance(m.tower));
@@ -463,21 +490,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spine_is_continuous_where_the_road_becomes_a_path() {
+    fn the_path_does_not_kink() {
         let a = spine_x(280.0 - 0.01);
         let b = spine_x(280.0 + 0.01);
         assert!((a - b).abs() < 0.05, "{a} vs {b}");
     }
 
     #[test]
-    fn the_road_is_a_road() {
+    fn the_country_road_continues_through_the_crossing() {
         let shape = Shape::make(1, -140.0, 9000.0);
-        let z = 40.0;
-        let x = spine_x(z);
-        let y0 = sample_height(x, z, &shape);
-        let y1 = sample_height(x + 3.0, z, &shape);
-        assert!((y0 - y1).abs() < 0.35, "camber {y0} {y1}");
-        assert!((1.0..14.0).contains(&y0), "road height {y0}");
+        for x in [-160.0_f32, 0.0, 210.0] {
+            let y0 = sample_height(x, 0.0, &shape);
+            let y1 = sample_height(x, 2.3, &shape);
+            assert!((y0 - y1).abs() < 0.4, "road camber at {x}: {y0} {y1}");
+            assert!((0.5..12.0).contains(&y0), "road height {y0}");
+            assert!(on_asphalt(x, 0.2));
+        }
+        let z = 90.0;
+        let px = spine_x(z);
+        let a = sample_height(px, z, &shape);
+        let b = sample_height(px + 1.3, z, &shape);
+        assert!((a - b).abs() < 0.45, "path camber {a} {b}");
+        assert!(on_path(px, z));
+        assert!(!on_asphalt(px, z));
+        assert!(!on_path(40.0, 0.2));
+        let mut f = Fate::new();
+        for _ in 0..400 {
+            update_fate(&mut f, 180.0, 0.3, 1.5, 0.1);
+        }
+        assert_eq!(f.stage, 0);
+        assert!(!f.armed);
     }
 
     #[test]
