@@ -1,8 +1,12 @@
 //! One walk. The road is ordinary. The forest stops adding up later.
 
+use crate::assets;
 use crate::audio::Audio;
-use crate::gfx::{ExtraTree, Frame, Renderer, ShadowQuad, Sprite};
-use crate::terrain::{self, Fate, Shape, ARM_Z, CYCLE};
+use crate::forest::{Inst, Palette};
+use crate::meshbuild;
+use crate::render::{Frame, Renderer, ShadowQuad, Sprite};
+use crate::terrain::{self, Fate, Shape, ARM_Z, CYCLE, WATER_Y};
+use js_sys::ArrayBuffer;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,10 +18,12 @@ use web_sys::{
 };
 
 const EYE: f32 = 1.68;
-const WALK: f32 = 3.05;
-const SPRINT: f32 = 6.8;
+const WALK: f32 = 2.6;
+const SPRINT: f32 = 6.6;
 const LOOK: f32 = 0.002;
 const FOV: f32 = 1.15;
+const NEAR: f32 = 0.08;
+const FAR: f32 = 4200.0;
 
 struct Keys {
     w: bool,
@@ -34,6 +40,8 @@ struct Keys {
     dy: f32,
     stick_x: f32,
     stick_y: f32,
+    /// How far past the rim the thumb has pushed; beyond a margin, it runs.
+    stick_push: f32,
 }
 
 impl Keys {
@@ -128,7 +136,12 @@ struct Sim {
     touch: bool,
     walk: bool,
     no_shadow: bool,
+    no_ao: bool,
     fast: bool,
+    fixed: bool,
+    run_t: f32,
+    pal: Palette,
+    frame_count: u32,
 }
 
 struct Fingers {
@@ -165,20 +178,37 @@ struct App {
     last: f64,
     fingers: Fingers,
     touch_ui: bool,
+    sounds: Vec<(String, ArrayBuffer)>,
+    frames: u32,
 }
 
 pub fn start() {
     if let Err(err) = run() {
-        web_sys::console::error_1(&err);
-        if let Some(window) = web_sys::window() {
-            if let Some(doc) = window.document() {
-                if let Some(fail) = doc.get_element_by_id("fail") {
-                    let _ = fail.remove_attribute("hidden");
-                    fail.set_text_content(Some("Spelet kunde inte starta."));
-                }
+        report(&err);
+    }
+}
+
+fn report(err: &JsValue) {
+    web_sys::console::error_1(err);
+    if let Some(window) = web_sys::window() {
+        if let Some(doc) = window.document() {
+            if let Some(fail) = doc.get_element_by_id("fail") {
+                let _ = fail.remove_attribute("hidden");
+                fail.set_text_content(Some("Spelet kunde inte starta."));
             }
         }
     }
+}
+
+fn now(window: &Window) -> f64 {
+    window.performance().map(|p| p.now()).unwrap_or(0.0)
+}
+
+async fn pause(window: &Window, ms: i32) {
+    let p = js_sys::Promise::new(&mut |res, _| {
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&res, ms);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(p).await;
 }
 
 fn run() -> Result<(), JsValue> {
@@ -195,9 +225,16 @@ fn run() -> Result<(), JsValue> {
     let hud = query(&search, "hud").as_deref() == Some("1");
     let no_shadow = query(&search, "noshadow").as_deref() == Some("1");
     let fast = query(&search, "fast").as_deref() == Some("1");
-    let sim = Sim::open(demo_name.as_deref(), hide_ui, hud, no_shadow, fast);
-    let focus = Vec2::new(sim.x, sim.z);
-    let renderer = Renderer::new(gl, &sim.shape, focus, sim.tree_salt())?;
+    let mut sim = Sim::open(demo_name.as_deref(), hide_ui, hud, no_shadow, fast);
+    if let Some(t) = query(&search, "t").and_then(|v| v.parse::<f32>().ok()) {
+        sim.time = t.rem_euclid(1.0) * CYCLE;
+    }
+    sim.fixed = query(&search, "fixed").as_deref() == Some("1");
+    let num = |k: &str| query(&search, k).and_then(|v| v.parse::<f32>().ok());
+    if let (Some(x), Some(z)) = (num("x"), num("z")) {
+        sim.place(x, z, num("yaw").unwrap_or(sim.yaw), num("pitch").unwrap_or(0.0), hide_ui);
+    }
+    sim.no_ao = query(&search, "noao").as_deref() == Some("1");
     let ui = Ui {
         title: html(&document, "title")?,
         begin: document
@@ -216,11 +253,46 @@ fn run() -> Result<(), JsValue> {
             .ok_or_else(|| JsValue::from_str("run"))?
             .dyn_into()?,
     };
-    ui.begin.set_text_content(Some("Börja gå"));
-    ui.begin.set_disabled(false);
+    ui.begin.set_text_content(Some("Skogen tätnar… 0 %"));
+    ui.begin.set_disabled(true);
     if sim.started || hide_ui {
         let _ = ui.title.set_attribute("hidden", "");
     }
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(err) = boot(window, document, canvas, gl, sim, ui).await {
+            report(&err);
+        }
+    });
+    Ok(())
+}
+
+async fn boot(
+    window: Window,
+    document: Document,
+    canvas: HtmlCanvasElement,
+    gl: web_sys::WebGl2RenderingContext,
+    sim: Sim,
+    ui: Ui,
+) -> Result<(), JsValue> {
+    let label = ui.begin.clone();
+    let progress = move |p: f32| {
+        label.set_text_content(Some(&format!("Skogen tätnar… {:.0} %", (p * 100.0).min(99.0))));
+    };
+    let t0 = now(&window);
+    let loaded = assets::load(&progress).await?;
+    let t1 = now(&window);
+    ui.begin.set_text_content(Some("Skogen tätnar… 99 %"));
+    pause(&window, 20).await;
+    let focus = Vec2::new(sim.x, sim.z);
+    let renderer = Renderer::new(gl, &sim.shape, focus, sim.tree_salt(), &loaded)?;
+    let sounds = loaded.sounds;
+    web_sys::console::log_1(&JsValue::from_str(&format!(
+        "skogsstig: assets {:.0} ms, world {:.0} ms",
+        t1 - t0,
+        now(&window) - t1
+    )));
+    ui.begin.set_text_content(Some("Börja gå"));
+    ui.begin.set_disabled(false);
 
     let app = Rc::new(RefCell::new(App {
         window: window.clone(),
@@ -244,6 +316,7 @@ fn run() -> Result<(), JsValue> {
             dy: 0.0,
             stick_x: 0.0,
             stick_y: 0.0,
+            stick_push: 0.0,
         },
         ui,
         last: window.performance().map(|p| p.now()).unwrap_or(0.0),
@@ -256,6 +329,8 @@ fn run() -> Result<(), JsValue> {
             ly: 0.0,
         },
         touch_ui: window.navigator().max_touch_points() > 0,
+        sounds,
+        frames: 0,
     }));
 
     let key_down = app.clone();
@@ -302,7 +377,7 @@ fn run() -> Result<(), JsValue> {
             let _ = app.canvas.request_pointer_lock();
         }
         if app.audio.is_none() {
-            app.audio = Audio::start().ok();
+            app.audio = Audio::start(&app.sounds).ok();
         }
     });
     app.borrow().ui.begin.add_event_listener_with_callback("click", on_begin.as_ref().unchecked_ref())?;
@@ -318,7 +393,7 @@ fn run() -> Result<(), JsValue> {
             let _ = app.canvas.request_pointer_lock();
         }
         if app.audio.is_none() {
-            app.audio = Audio::start().ok();
+            app.audio = Audio::start(&app.sounds).ok();
         }
     });
     canvas.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
@@ -417,6 +492,9 @@ impl App {
         }
         let cap = if self.sim.fast { 0.08 } else { 0.05 };
         dt = dt.min(cap);
+        if self.sim.fixed {
+            dt = 1.0 / 30.0;
+        }
         if self.sim.still {
             dt = 0.0;
         }
@@ -435,7 +513,7 @@ impl App {
             audio.update(
                 dt,
                 built.speed,
-                built.on_road,
+                built.surface,
                 built.car_dist,
                 built.car_on,
                 built.fire_dist,
@@ -443,7 +521,15 @@ impl App {
                 built.birds,
             );
         }
-        self.renderer.render(&self.sim.shape, &built.frame, w, h);
+        if let Err(err) = self.renderer.render(&self.sim.shape, &built.frame, w, h) {
+            if self.frames < 3 {
+                report(&err);
+            }
+        }
+        self.frames += 1;
+        if self.frames == 4 {
+            let _ = js_sys::Reflect::set(&self.window, &JsValue::from_str("__ready"), &JsValue::TRUE);
+        }
     }
 
     fn paint_ui(&self, built: &Built, locked: bool) {
@@ -559,6 +645,7 @@ impl App {
                 self.fingers.stick = None;
                 self.keys.stick_x = 0.0;
                 self.keys.stick_y = 0.0;
+                self.keys.stick_push = 0.0;
                 let _ = self.ui.stick.set_attribute("hidden", "");
                 let _ = self.ui.knob.style().set_property("transform", "translate(0px, 0px)");
             }
@@ -581,6 +668,7 @@ impl App {
         let mut vx = dx / rad;
         let mut vy = -dy / rad;
         let len = vx.hypot(vy);
+        self.keys.stick_push = len;
         if len > 1.0 {
             vx /= len;
             vy /= len;
@@ -606,7 +694,7 @@ struct Built {
     phone: bool,
     fade: f32,
     speed: f32,
-    on_road: bool,
+    surface: terrain::Ground,
     car_dist: f32,
     car_on: bool,
     fire_dist: f32,
@@ -785,8 +873,27 @@ impl Sim {
             touch: false,
             walk: demo == Some("walk"),
             no_shadow,
+            no_ao: false,
             fast,
+            fixed: false,
+            run_t: 0.0,
+            pal: Palette::new(),
+            frame_count: 0,
         }
+    }
+
+    /// Stand somewhere specific, for screenshots.
+    fn place(&mut self, x: f32, z: f32, yaw: f32, pitch: f32, still: bool) {
+        self.x = x;
+        self.z = z;
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self.intro_yaw = yaw;
+        self.started = true;
+        self.turn = 1.0;
+        self.demo = true;
+        self.car_x = 400.0;
+        self.still = still;
     }
 
     fn begin(&mut self) {
@@ -852,13 +959,14 @@ impl Sim {
                 Vec2::ZERO
             };
             let amount = mag.min(1.0);
-            let sprint = keys.shift || keys.run || amount > 0.86;
+            let sprint = (keys.shift || keys.run || keys.stick_push > 1.35) && amount > 0.12 && moving.y > -0.3;
+            let target = if sprint { 1.0 } else { 0.0 };
+            let rate = if sprint { 2.6 } else { 3.4 };
+            self.run_t += (target - self.run_t) * (1.0 - (-rate * dt).exp());
             let speed = if amount < 0.12 {
                 0.0
-            } else if sprint {
-                SPRINT
             } else {
-                WALK * (0.42 + 0.58 * amount)
+                terrain::lerp(WALK * (0.42 + 0.58 * amount), SPRINT, self.run_t)
             };
             let fwd = Vec2::new(self.yaw.sin(), self.yaw.cos());
             let right = Vec2::new(self.yaw.cos(), -self.yaw.sin());
@@ -913,6 +1021,9 @@ impl Sim {
         if (y1 - y0).abs() > 1.15 {
             return false;
         }
+        if y1 < WATER_Y - 0.35 && y1 < y0 {
+            return false;
+        }
         self.x = x;
         self.z = z;
         true
@@ -920,19 +1031,7 @@ impl Sim {
 
     fn resolve(&self, mut x: f32, mut z: f32) -> (f32, f32) {
         let m = self.shape.marks;
-        let lake_d = Vec2::new(x, z).distance(m.lake);
-        let shore = m.lake_r * 0.92;
-        if lake_d < shore {
-            let dir = if lake_d < 0.05 {
-                Vec2::new(1.0, 0.0)
-            } else {
-                (Vec2::new(x, z) - m.lake) / lake_d
-            };
-            let p = m.lake + dir * (m.lake_r * 0.94);
-            x = p.x;
-            z = p.y;
-        }
-        push_box(&mut x, &mut z, m.cabin.x - 2.9, m.cabin.y - 2.4, m.cabin.x + 2.9, m.cabin.y + 2.4);
+        push_box(&mut x, &mut z, m.cabin.x - 3.1, m.cabin.y - 2.6, m.cabin.x + 3.1, m.cabin.y + 2.6);
         push_box(&mut x, &mut z, m.tower.x + 3.2, m.tower.y - 1.5, m.tower.x + 5.8, m.tower.y + 1.6);
         let td = Vec2::new(x - m.tower.x, z - m.tower.y);
         let tl = td.length();
@@ -1096,13 +1195,15 @@ impl Sim {
         Vec3::new(self.x, y + EYE + bob, self.z)
     }
 
-    fn built(&self, aspect: f32) -> Built {
+    fn built(&mut self, aspect: f32) -> Built {
+        self.frame_count += 1;
         let eye = self.eye();
         let (fwd, right, up) = basis(self.yaw, self.pitch);
         let view = view_matrix(eye, fwd, right, up);
-        let proj = Mat4::perspective_rh(FOV, aspect.max(0.2), 0.08, 2800.0);
+        let fov = FOV + self.run_t * 0.08;
+        let proj = Mat4::perspective_rh_gl(fov, aspect.max(0.2), NEAR, FAR);
         let sun = terrain::sun_dir(self.time);
-        let light = light_for(sun.y);
+        let light = light_for(sun);
         let fog_wave = (self.time * 0.02).sin() * 0.5 + 0.5;
         let thick = terrain::smoothstep(0.9, 1.0, fog_wave);
         let mut fog_d = terrain::lerp(0.00018, 0.006, thick);
@@ -1131,6 +1232,8 @@ impl Sim {
             && late
             && matches!(self.beat, Beat::Dormant | Beat::Promise(_) | Beat::Drink(_));
         let logs = fire_vis > 0.12;
+        let _ = &right;
+        let _ = &up;
         let fire_pos = Vec3::new(m.fire.x, self.shape.fire_y + 0.55, m.fire.y);
         let mut sprites = Vec::new();
         if head > 0.05 {
@@ -1164,13 +1267,14 @@ impl Sim {
         let cabin_d = Vec2::new(self.x, self.z).distance(m.cabin);
         let glow = terrain::smoothstep(11.0, 26.0, cabin_d) * (1.0 - terrain::smoothstep(150.0, 210.0, cabin_d));
         if glow > 0.02 {
-            let (rx, rz) = terrain::spine_right(m.cabin.y);
+            let wnd = meshbuild::cabin_window(&self.shape);
+            let dusk = 0.35 + 0.65 * light.night;
             sprites.push(Sprite {
-                x: m.cabin.x + rx * 2.5,
-                y: self.shape.cabin_y + 1.55,
-                z: m.cabin.y + rz * 2.5,
+                x: wnd.x,
+                y: wnd.y,
+                z: wnd.z,
                 size: 16.0 * glow,
-                color: [1.0, 0.78, 0.42, 0.45 * glow],
+                color: [1.0, 0.78, 0.42, 0.45 * glow * dusk],
             });
         }
         if fire_vis > 0.04 {
@@ -1210,12 +1314,16 @@ impl Sim {
         Built {
             frame: Frame {
                 vp: proj * view,
+                proj,
                 cam: eye,
                 fwd,
-                right,
-                up,
+                fov,
+                near: NEAR,
+                far: FAR,
                 sun,
-                sun_color: light.sun,
+                light_dir: light.dir,
+                light_col: light.col,
+                glow: light.glow,
                 sky_amb: light.sky,
                 ground_amb: light.ground,
                 fog: light.fog,
@@ -1223,8 +1331,8 @@ impl Sim {
                 horizon: light.horizon,
                 night: light.night,
                 fog_density: fog_d,
+                exposure: light.exposure,
                 time: self.time,
-                fov: FOV,
                 z0: self.shape.z0,
                 z1: self.shape.z1,
                 fire_pos,
@@ -1233,19 +1341,18 @@ impl Sim {
                 head_b,
                 head_dir,
                 head,
-                lake: m.lake,
-                lake_r: m.lake_r,
                 car: car.map(|(p, yaw)| Mat4::from_translation(p) * Mat4::from_rotation_y(yaw)),
                 show_people: people,
-                show_logs: logs,
                 show_road: self.fate.stage == 0,
-                extras: self.extras(),
+                extras: self.extras(logs),
                 sprites,
                 shadows,
                 focus: Vec2::new(self.x, self.z),
                 yaw: self.yaw,
                 tree_salt: self.tree_salt(),
                 no_shadow: self.no_shadow,
+                ao: !self.no_ao,
+                stats: self.hud && self.frame_count % 60 == 1,
             },
             line,
             line_opacity,
@@ -1254,7 +1361,7 @@ impl Sim {
             phone,
             fade,
             speed: self.speed,
-            on_road: terrain::on_asphalt(self.x, self.z) && !terrain::on_path(self.x, self.z),
+            surface: terrain::ground_at(self.x, self.z, &self.shape),
             car_dist,
             car_on: car.is_some(),
             fire_dist: fire_d,
@@ -1262,7 +1369,7 @@ impl Sim {
         }
     }
 
-    fn extras(&self) -> Vec<ExtraTree> {
+    fn extras(&self, logs: bool) -> Vec<Inst> {
         let yaw = self.shape.marks.vista_yaw;
         let look = Vec2::new(yaw.sin(), yaw.cos());
         let side = Vec2::new(yaw.cos(), -yaw.sin());
@@ -1277,20 +1384,46 @@ impl Sim {
             [24.0, -5.2, 0.3, 12.0, -4.0, 0.72, 0.0],
             [22.0, 4.6, 0.0, -10.0, 8.0, 0.8, 1.0],
         ];
-        let mut out = Vec::with_capacity(6);
-        for p in PARTS {
-            let aligned = origin + look * p[0] + side * p[1];
-            let pos = aligned + Vec2::new(p[3], p[4]) * self.align;
-            let y = terrain::sample_height(pos.x, pos.y, &self.shape) + p[2];
-            out.push(ExtraTree {
-                x: pos.x,
-                y,
-                z: pos.y,
-                scale: p[5],
-                yaw: yaw + p[1] * 0.2,
-                kind: p[6],
-                phase: p[0],
-            });
+        let mut out = Vec::with_capacity(11);
+        {
+            for p in PARTS {
+                let aligned = origin + look * p[0] + side * p[1];
+                let pos = aligned + Vec2::new(p[3], p[4]) * self.align;
+                let y = terrain::sample_height(pos.x, pos.y, &self.shape) + p[2];
+                let model = if p[6] < 0.5 { self.pal.spruce[0] } else { self.pal.spruce[1] };
+                out.push(Inst {
+                    model,
+                    x: pos.x,
+                    y,
+                    z: pos.y,
+                    scale: p[5],
+                    yaw: yaw + p[1] * 0.2,
+                    nx: 0.0,
+                    nz: 0.0,
+                    seed: p[0] * 0.031,
+                });
+            }
+        }
+        if logs {
+            // Seat logs around the fire, real ones.
+            let f = self.shape.marks.fire;
+            for i in 0..5 {
+                let a = i as f32 / 5.0 * std::f32::consts::TAU + 0.4;
+                let (s, c) = a.sin_cos();
+                let p = f + Vec2::new(s, c) * 1.75;
+                let y = terrain::sample_height(p.x, p.y, &self.shape) - 0.04;
+                out.push(Inst {
+                    model: if i % 2 == 0 { self.pal.log_thick } else { self.pal.log_thin },
+                    x: p.x,
+                    y,
+                    z: p.y,
+                    scale: if i % 2 == 0 { 0.36 } else { 0.62 },
+                    yaw: -a,
+                    nx: 0.0,
+                    nz: 0.0,
+                    seed: 0.3 + i as f32 * 0.11,
+                });
+            }
         }
         out
     }
@@ -1409,66 +1542,45 @@ fn player_shadow(eye: Vec3, shape: &Shape, sun: Vec3) -> ShadowQuad {
 }
 
 struct Light {
-    sun: [f32; 3],
+    dir: Vec3,
+    col: [f32; 3],
+    glow: [f32; 3],
     sky: [f32; 3],
     ground: [f32; 3],
     fog: [f32; 3],
     top: [f32; 3],
     horizon: [f32; 3],
     night: f32,
+    exposure: f32,
 }
 
-fn light_for(elev: f32) -> Light {
-    let day = terrain::smoothstep(0.2, 0.55, elev);
-    let night = terrain::smoothstep(-0.02, -0.22, elev);
+/// Linear light for the hour. Fog and the sky below the horizon share one colour,
+/// so the land always fades into the sky without a seam.
+fn light_for(sun: Vec3) -> Light {
+    let elev = sun.y;
+    let day = terrain::smoothstep(0.08, 0.45, elev);
+    let night = terrain::smoothstep(-0.03, -0.17, elev);
+    let up = terrain::smoothstep(-0.04, 0.08, elev);
     let mix3 = |a: [f32; 3], b: [f32; 3], t: f32| {
-        [
-            terrain::lerp(a[0], b[0], t),
-            terrain::lerp(a[1], b[1], t),
-            terrain::lerp(a[2], b[2], t),
-        ]
+        [terrain::lerp(a[0], b[0], t), terrain::lerp(a[1], b[1], t), terrain::lerp(a[2], b[2], t)]
     };
-    let dusk_sun = [1.02, 0.78, 0.58];
-    let day_sun = [0.92, 0.95, 1.0];
-    let night_sun = [0.42, 0.50, 0.70];
-    let mut sun = mix3(dusk_sun, day_sun, day);
-    sun = mix3(sun, night_sun, night);
-    let scale = terrain::lerp(terrain::lerp(0.85, 1.2, terrain::smoothstep(-0.02, 0.5, elev)), 0.28, night);
-    sun = [sun[0] * scale, sun[1] * scale, sun[2] * scale];
-    let sky = mix3(
-        mix3([0.40, 0.50, 0.64], [0.55, 0.66, 0.78], day),
-        [0.10, 0.12, 0.18],
-        night,
-    );
-    let ground = mix3(
-        mix3([0.24, 0.26, 0.24], [0.32, 0.36, 0.34], day),
-        [0.06, 0.07, 0.08],
-        night,
-    );
-    let fog = mix3(
-        mix3([0.72, 0.66, 0.58], [0.62, 0.70, 0.74], day),
-        [0.12, 0.14, 0.20],
-        night,
-    );
-    let top = mix3(
-        mix3([0.28, 0.44, 0.74], [0.42, 0.64, 0.90], day),
-        [0.02, 0.04, 0.09],
-        night,
-    );
-    let horizon = mix3(
-        mix3([0.90, 0.62, 0.42], [0.64, 0.74, 0.76], day),
-        [0.14, 0.16, 0.22],
-        night,
-    );
-    Light {
-        sun,
-        sky,
-        ground,
-        fog,
-        top,
-        horizon,
-        night,
-    }
+    let scale = |a: [f32; 3], k: f32| [a[0] * k, a[1] * k, a[2] * k];
+    let sun_col = scale(mix3([2.4, 1.35, 0.62], [3.1, 2.9, 2.6], day), up);
+    let moon_col = [0.13, 0.17, 0.27];
+    let moon = (-sun + Vec3::Y * 0.25).normalize();
+    let (dir, col) = if elev > -0.04 {
+        (Vec3::new(sun.x, sun.y.max(0.03), sun.z).normalize(), mix3(sun_col, moon_col, night))
+    } else {
+        (moon, moon_col)
+    };
+    let glow = mix3(mix3([2.2, 1.05, 0.45], [1.5, 1.32, 1.05], day), [0.16, 0.19, 0.28], night);
+    let sky = mix3(mix3([0.34, 0.31, 0.36], [0.40, 0.50, 0.66], day), [0.022, 0.03, 0.052], night);
+    let ground = mix3(mix3([0.12, 0.10, 0.08], [0.15, 0.16, 0.12], day), [0.008, 0.01, 0.016], night);
+    let horizon = mix3(mix3([0.98, 0.60, 0.38], [0.66, 0.75, 0.84], day), [0.03, 0.04, 0.068], night);
+    let fog = mix3(mix3([0.78, 0.55, 0.42], [0.58, 0.66, 0.75], day), [0.028, 0.036, 0.06], night);
+    let top = mix3(mix3([0.17, 0.22, 0.42], [0.13, 0.28, 0.62], day), [0.004, 0.008, 0.02], night);
+    let exposure = terrain::lerp(terrain::lerp(1.15, 0.95, day), 2.2, night);
+    Light { dir, col, glow, sky, ground, fog, top, horizon, night, exposure }
 }
 
 fn view_matrix(eye: Vec3, fwd: Vec3, right: Vec3, up: Vec3) -> Mat4 {

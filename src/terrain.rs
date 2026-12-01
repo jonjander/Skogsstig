@@ -7,7 +7,8 @@
 
 use glam::Vec2;
 
-pub const CYCLE: f32 = 520.0;
+/// One day in seconds. Long days, short nights.
+pub const CYCLE: f32 = 2400.0;
 pub const ARM_Z: f32 = 700.0;
 pub const WATER_Y: f32 = 4.4;
 /// Asphalt half-width of the country road. The road lies on z = 0 and runs along x.
@@ -151,7 +152,13 @@ fn vnoise(x: f32, z: f32, salt: i32) -> f32 {
     lerp(lerp(a, b, fx), lerp(c, d, fx), fz)
 }
 
-fn fbm(x: f32, z: f32, freq: f32, oct: i32, salt: i32) -> f32 {
+/// Fractal noise in 0..1 (median about 0.5).
+pub fn fbm01(x: f32, z: f32, freq: f32, oct: i32, salt: i32) -> f32 {
+    (fbm(x, z, freq, oct, salt) * 2.0).clamp(0.0, 1.0)
+}
+
+/// Fractal noise in 0..0.5. The land was shaped with this range, so it stays.
+pub fn fbm(x: f32, z: f32, freq: f32, oct: i32, salt: i32) -> f32 {
     let mut a = 0.0;
     let mut amp = 0.5;
     let mut f = freq;
@@ -217,11 +224,18 @@ pub fn relief(x: f32, z: f32, salt: i32, marks: Marks) -> f32 {
     let knob = knob_pos();
     y += gauss(x, z, knob.x, knob.y, 18.0) * 28.0;
 
+    // Broad valleys sink below the water line and become lakes, away from the path and road.
+    let basin = fbm01(x - 400.0, z + 900.0, 0.0011, 3, 5);
+    let carve = smoothstep(0.52, 0.7, basin) * 34.0 + smoothstep(0.64, 0.78, basin) * 10.0;
+    let keep = keep_dry(x, z, marks);
+    y -= carve * (1.0 - keep);
+
     // Open country only along the road. The forest itself has ridges and hollows.
     let field = smoothstep(100.0, 18.0, z.abs());
     y = lerp(y, y * 0.16 + 2.7, field);
 
     y += gauss(x, z, marks.tower.x, marks.tower.y, 58.0) * 32.0;
+    y = lerp(y, y.max(WATER_Y + 1.6), keep);
 
     let ld = Vec2::new(x, z).distance(marks.lake);
     let shore = marks.lake_r;
@@ -246,6 +260,100 @@ pub fn relief(x: f32, z: f32, salt: i32, marks: Marks) -> f32 {
         y = lerp(y, y * 0.45 + 3.0, open * 0.75);
     }
     y
+}
+
+/// 1 where the land must stay above water: the path corridor, the road and the places.
+fn keep_dry(x: f32, z: f32, marks: Marks) -> f32 {
+    let path = smoothstep(170.0, 75.0, (x - spine_x(z)).abs()) * smoothstep(-30.0, 10.0, z);
+    let road = smoothstep(150.0, 60.0, z);
+    let p = Vec2::new(x, z);
+    let mut k = path.max(road);
+    for c in [marks.cabin, marks.fire, marks.vista, marks.tower] {
+        k = k.max(smoothstep(160.0, 70.0, p.distance(c)));
+    }
+    k
+}
+
+/// Integer hash shared bit-for-bit with the terrain shader (`uhash` in GLSL).
+pub fn uhash(x: i32, y: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(1597334677) ^ (y as u32).wrapping_mul(3812015801);
+    h = (h ^ (h >> 16)).wrapping_mul(2246822519);
+    h ^= h >> 13;
+    h = h.wrapping_mul(3266489917);
+    h ^ (h >> 16)
+}
+
+fn uhash01(x: i32, y: i32) -> f32 {
+    (uhash(x, y) >> 8) as f32 / 16777216.0
+}
+
+fn unoise(x: f32, z: f32) -> f32 {
+    let ix = x.floor();
+    let iz = z.floor();
+    let fx = x - ix;
+    let fz = z - iz;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let (ix, iz) = (ix as i32, iz as i32);
+    let a = uhash01(ix, iz);
+    let b = uhash01(ix + 1, iz);
+    let c = uhash01(ix, iz + 1);
+    let d = uhash01(ix + 1, iz + 1);
+    lerp(lerp(a, b, ux), lerp(c, d, ux), uz)
+}
+
+/// The field whose contour lines are the old forest trails.
+pub fn trail_field(x: f32, z: f32) -> f32 {
+    unoise(x / 230.0, z / 230.0) * 0.72 + unoise(x / 97.0 + 17.0, z / 97.0 - 5.0) * 0.28
+}
+
+/// Where trails exist at all. They break off now and then, like real ones.
+pub fn trail_mask(x: f32, z: f32) -> f32 {
+    let m = unoise(x / 420.0 + 40.0, z / 420.0 - 12.0);
+    smoothstep(0.3, 0.42, m) * smoothstep(70.0, 130.0, z)
+}
+
+/// Approximate distance in metres to the nearest trail centre line.
+pub fn trail_dist(x: f32, z: f32) -> f32 {
+    const K: f32 = 2.6;
+    let n = trail_field(x, z);
+    let gx = trail_field(x + 1.0, z) - trail_field(x - 1.0, z);
+    let gz = trail_field(x, z + 1.0) - trail_field(x, z - 1.0);
+    let g = (gx * gx + gz * gz).sqrt() * 0.5;
+    let f = (n * K + 0.5).fract() - 0.5;
+    f.abs() / (K * g).max(1e-4)
+}
+
+/// 1 on a trail, fading out at its edges.
+pub fn trail_weight(x: f32, z: f32) -> f32 {
+    let mask = trail_mask(x, z);
+    if mask <= 0.0 {
+        return 0.0;
+    }
+    mask * (1.0 - smoothstep(0.45, 1.05, trail_dist(x, z)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Asphalt,
+    Gravel,
+    Path,
+    Forest,
+}
+
+/// What the feet are on, for footsteps.
+pub fn ground_at(x: f32, z: f32, shape: &Shape) -> Ground {
+    if on_asphalt(x, z) {
+        return Ground::Asphalt;
+    }
+    if z.abs() < 5.6 && x.abs() < 700.0 {
+        return Ground::Gravel;
+    }
+    let main = z > 3.5 && z > shape.z0 && z < shape.z1 && dist_to_spine(x, z) < 1.9;
+    if main || trail_weight(x, z) > 0.5 {
+        return Ground::Path;
+    }
+    Ground::Forest
 }
 
 fn spine_height(z: f32, shape: &Shape) -> f32 {
@@ -347,7 +455,7 @@ pub fn forest_mask(x: f32, z: f32, shape: &Shape) -> f32 {
     let north = smoothstep(8.0, 18.0, z);
     let depth = smoothstep(14.0, 130.0, z);
     let mut mask = north * (0.78 + 0.22 * depth);
-    mask *= 0.22 + 0.78 * smoothstep(0.28, 0.62, fbm(x, z, 0.01, 3, 2));
+    mask *= 0.22 + 0.78 * smoothstep(0.28, 0.62, fbm01(x, z, 0.01, 3, 2));
     mask *= smoothstep(7.0, 20.0, Vec2::new(x, z).distance(m.fire));
     mask *= smoothstep(16.0, 30.0, Vec2::new(x, z).distance(m.cabin));
     mask *= smoothstep(6.0, 18.0, Vec2::new(x, z).distance(m.tower));
@@ -622,6 +730,48 @@ mod tests {
         let path = sample_height(spine_x(z), z, &shape);
         let hill = sample_height(spine_x(z) + 34.0, z + 12.0, &shape);
         assert!(hill > path + 3.5, "hill {hill} path {path}");
+    }
+
+    #[test]
+    fn there_are_trails_to_stumble_back_onto() {
+        // Walking straight in any direction from deep in the forest crosses a trail within a few hundred metres.
+        let start = Vec2::new(spine_x(1000.0) + 120.0, 1000.0);
+        for k in 0..8 {
+            let a = k as f32 / 8.0 * std::f32::consts::TAU;
+            let dir = Vec2::new(a.sin(), a.cos());
+            let mut found = false;
+            for s in 0..700 {
+                let p = start + dir * s as f32;
+                if trail_weight(p.x, p.y) > 0.5 || dist_to_spine(p.x, p.y) < 2.0 {
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found, "no trail heading {a}");
+        }
+    }
+
+    #[test]
+    fn valleys_hold_lakes_but_the_path_stays_dry() {
+        let shape = Shape::make(1, -140.0, 9000.0);
+        let mut wet = 0;
+        let mut n = 0;
+        for iz in 0..60 {
+            for ix in 0..60 {
+                let x = -1500.0 + ix as f32 * 50.0;
+                let z = 200.0 + iz as f32 * 40.0;
+                n += 1;
+                if sample_height(x, z, &shape) < WATER_Y {
+                    wet += 1;
+                }
+            }
+        }
+        let frac = wet as f32 / n as f32;
+        assert!(frac > 0.03 && frac < 0.3, "water fraction {frac}");
+        for i in 0..200 {
+            let z = 10.0 + i as f32 * 10.0;
+            assert!(sample_height(spine_x(z), z, &shape) > WATER_Y + 0.8, "path under water at {z}");
+        }
     }
 
     #[test]

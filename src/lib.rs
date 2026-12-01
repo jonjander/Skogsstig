@@ -1,13 +1,17 @@
-mod terrain;
+pub mod assets_gen;
+pub mod forest;
+pub mod terrain;
 
+#[cfg(target_arch = "wasm32")]
+mod assets;
 #[cfg(target_arch = "wasm32")]
 mod audio;
 #[cfg(target_arch = "wasm32")]
 mod game;
 #[cfg(target_arch = "wasm32")]
-mod gfx;
-#[cfg(target_arch = "wasm32")]
 mod meshbuild;
+#[cfg(target_arch = "wasm32")]
+mod render;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
