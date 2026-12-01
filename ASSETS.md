@@ -20,7 +20,6 @@ Licens: https://polyhaven.com/license
 | [dry_branches_medium_01](https://polyhaven.com/a/dry_branches_medium_01) | Nedfallna grenar |
 | [pine_roots](https://polyhaven.com/a/pine_roots) | Rötter vid foten av stora träd |
 | [fern_02](https://polyhaven.com/a/fern_02) | Ormbunkar (förenklade till två LOD-nivåer) |
-| [grass_medium_01](https://polyhaven.com/a/grass_medium_01) | Gräs (textur på korsade kort) |
 
 ## Poly Haven, texturer (CC0)
 
@@ -58,6 +57,7 @@ Licens: https://creativecommons.org/publicdomain/zero/1.0/
 ## Gjort här
 
 - Björkarna byggs i `build.py` (stam, grenar och kvistkort) med texturerna ovan.
+- Grästuvorna ritas strå för strå i `build.py` (avsmalnande strån, torra strån och vippor) och sätts på korsade kort.
 - Stugan, tornet, bilen, stängsel och stolpar byggs i `src/meshbuild.rs`.
 - Impostorer bakas i webbläsaren vid start från samma trädmodeller: åtta vyer per träd med färg och normal, så de ljussätts som allt annat, också på natten.
 - Vind, eld och bilmotor är syntetiskt brus i `src/audio.rs`.

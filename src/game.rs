@@ -4,6 +4,7 @@ use crate::assets;
 use crate::audio::Audio;
 use crate::forest::{Inst, Palette};
 use crate::meshbuild;
+use crate::quality::{self, Controller};
 use crate::render::{Frame, Renderer, ShadowQuad, Sprite};
 use crate::terrain::{self, Fate, Shape, ARM_Z, CYCLE, WATER_Y};
 use js_sys::ArrayBuffer;
@@ -143,6 +144,8 @@ struct Sim {
     pal: Palette,
     frame_count: u32,
     manual: Option<f32>,
+    quality_level: Option<usize>,
+    show_fps: bool,
 }
 
 struct Fingers {
@@ -182,6 +185,16 @@ struct App {
     sounds: Vec<(String, ArrayBuffer)>,
     frames: u32,
     pending: u32,
+    quality: Controller,
+    fps: Option<FpsMeter>,
+    size: (i32, i32),
+}
+
+/// The hidden `?fps=1` readout.
+struct FpsMeter {
+    el: HtmlElement,
+    frames: u32,
+    time: f32,
 }
 
 pub fn start() {
@@ -238,6 +251,8 @@ fn run() -> Result<(), JsValue> {
     }
     sim.no_ao = query(&search, "noao").as_deref() == Some("1");
     sim.manual = query(&search, "manual").and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0);
+    sim.quality_level = query(&search, "q").and_then(|v| v.parse::<usize>().ok());
+    sim.show_fps = query(&search, "fps").as_deref() == Some("1");
     let ui = Ui {
         title: html(&document, "title")?,
         begin: document
@@ -297,6 +312,19 @@ async fn boot(
     ui.begin.set_text_content(Some("Börja gå"));
     ui.begin.set_disabled(false);
 
+    // Phones start a rung down and climb if the frame time allows; `?q=` pins a level.
+    let quality_fixed = sim.quality_level.is_some() || sim.manual.is_some();
+    let touch_start = window.navigator().max_touch_points() > 0;
+    let quality_start = sim.quality_level.unwrap_or(if sim.manual.is_some() || !touch_start { quality::TOP } else { quality::TOP - 2 });
+    let fps_el = if sim.show_fps {
+        let el = html(&document, "fps").ok();
+        if let Some(e) = &el {
+            let _ = e.remove_attribute("hidden");
+        }
+        el
+    } else {
+        None
+    };
     let app = Rc::new(RefCell::new(App {
         window: window.clone(),
         document: document.clone(),
@@ -335,6 +363,12 @@ async fn boot(
         sounds,
         frames: 0,
         pending: 0,
+        quality: Controller::new(
+            quality_start,
+            quality_fixed,
+        ),
+        fps: fps_el.map(|el| FpsMeter { el, frames: 0, time: 0.0 }),
+        size: (0, 0),
     }));
 
     let key_down = app.clone();
@@ -509,6 +543,31 @@ impl App {
         if !(dt.is_finite()) || dt < 0.0 {
             dt = 0.0;
         }
+        if self.frames > 4 && self.sim.started {
+            if self.quality.sample(dt) {
+                let q = self.quality.quality();
+                web_sys::console::log_1(&JsValue::from_str(&format!(
+                    "skogsstig quality {} (scale {:.2}, cascades {}, plants {:.2})",
+                    self.quality.level, q.scale, q.cascades, q.plants
+                )));
+            }
+        }
+        if let Some(m) = self.fps.as_mut() {
+            m.frames += 1;
+            m.time += dt;
+            if m.time >= 0.5 {
+                let q = self.quality.quality();
+                m.el.set_text_content(Some(&format!(
+                    "{:.0} fps · {:.1} ms · q{} · {:.0} %",
+                    m.frames as f32 / m.time,
+                    self.quality.ms,
+                    self.quality.level,
+                    q.scale * 100.0
+                )));
+                m.frames = 0;
+                m.time = 0.0;
+            }
+        }
         let cap = if self.sim.fast { 0.08 } else { 0.05 };
         dt = dt.min(cap);
         if self.sim.fixed {
@@ -523,14 +582,19 @@ impl App {
         }
         self.sim.touch = self.touch_ui;
         let (w, h) = viewport(&self.canvas, &self.window);
-        self.canvas.set_width(w as u32);
-        self.canvas.set_height(h as u32);
+        // Assigning the canvas size, even unchanged, reallocates the drawing buffer.
+        if self.size != (w, h) {
+            self.canvas.set_width(w as u32);
+            self.canvas.set_height(h as u32);
+            self.size = (w, h);
+        }
         let locked = self.document.pointer_lock_element().is_some();
         self.sim.update(dt, &self.keys, locked);
         self.keys.dx = 0.0;
         self.keys.dy = 0.0;
         let aspect = w as f32 / h.max(1) as f32;
-        let built = self.sim.built(aspect);
+        let mut built = self.sim.built(aspect);
+        built.frame.quality = self.quality.quality();
         self.paint_ui(&built, locked);
         if let Some(audio) = self.audio.as_mut() {
             audio.update(
@@ -904,6 +968,8 @@ impl Sim {
             pal: Palette::new(),
             frame_count: 0,
             manual: None,
+            quality_level: None,
+            show_fps: false,
         }
     }
 
@@ -1378,6 +1444,7 @@ impl Sim {
                 no_shadow: self.no_shadow,
                 ao: !self.no_ao,
                 stats: self.hud && self.frame_count % 60 == 1,
+                quality: quality::LEVELS[quality::TOP],
             },
             line,
             line_opacity,
@@ -1599,8 +1666,8 @@ fn light_for(sun: Vec3) -> Light {
         (moon, moon_col)
     };
     let glow = mix3(mix3([2.2, 1.05, 0.45], [1.5, 1.32, 1.05], day), [0.16, 0.19, 0.28], night);
-    let sky = mix3(mix3([0.34, 0.31, 0.36], [0.40, 0.50, 0.66], day), [0.022, 0.03, 0.052], night);
-    let ground = mix3(mix3([0.12, 0.10, 0.08], [0.15, 0.16, 0.12], day), [0.008, 0.01, 0.016], night);
+    let sky = mix3(mix3([0.30, 0.27, 0.32], [0.34, 0.43, 0.57], day), [0.022, 0.03, 0.052], night);
+    let ground = mix3(mix3([0.10, 0.085, 0.07], [0.12, 0.13, 0.10], day), [0.008, 0.01, 0.016], night);
     let horizon = mix3(mix3([0.98, 0.60, 0.38], [0.66, 0.75, 0.84], day), [0.03, 0.04, 0.068], night);
     let fog = mix3(mix3([0.78, 0.55, 0.42], [0.58, 0.66, 0.75], day), [0.028, 0.036, 0.06], night);
     let top = mix3(mix3([0.17, 0.22, 0.42], [0.13, 0.28, 0.62], day), [0.004, 0.008, 0.02], night);
@@ -1676,7 +1743,8 @@ fn viewport(canvas: &HtmlCanvasElement, window: &Window) -> (i32, i32) {
 
 fn webgl2(canvas: &HtmlCanvasElement) -> Result<web_sys::WebGl2RenderingContext, JsValue> {
     let opts = js_sys::Object::new();
-    js_sys::Reflect::set(&opts, &JsValue::from_str("antialias"), &JsValue::from_bool(true))?;
+    // The scene has its own MSAA target; a multisampled backbuffer would only cost bandwidth.
+    js_sys::Reflect::set(&opts, &JsValue::from_str("antialias"), &JsValue::from_bool(false))?;
     js_sys::Reflect::set(&opts, &JsValue::from_str("alpha"), &JsValue::from_bool(false))?;
     js_sys::Reflect::set(&opts, &JsValue::from_str("powerPreference"), &JsValue::from_str("high-performance"))?;
     js_sys::Reflect::set(&opts, &JsValue::from_str("stencil"), &JsValue::from_bool(false))?;

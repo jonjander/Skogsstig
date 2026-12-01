@@ -219,13 +219,30 @@ void main() {
     float day = 1.0 - u_night;
     float disk = smoothstep(0.99962, 0.9998, dot(rd, u_sunDir));
     col += u_glowCol * disk * 40.0 * day * smoothstep(-0.02, 0.02, rd.y);
+    vec3 moonDir = normalize(-u_sunDir + vec3(0.0, 0.25, 0.0));
+    float m = dot(rd, moonDir);
     if (u_night > 0.01) {
         float up = smoothstep(0.0, 0.25, rd.y);
-        col += stars(rd) * u_night * up;
-        vec3 moonDir = normalize(-u_sunDir + vec3(0.0, 0.25, 0.0));
-        float m = dot(rd, moonDir);
-        col += vec3(0.75, 0.8, 0.9) * smoothstep(0.99935, 0.9996, m) * 3.0 * u_night;
-        col += vec3(0.25, 0.3, 0.42) * pow(max(m, 0.0), 30.0) * 0.25 * u_night;
+        col += stars(rd) * u_night * up * (1.0 - smoothstep(0.995, 0.9995, m));
+        col += vec3(0.25, 0.3, 0.42) * (pow(max(m, 0.0), 30.0) * 0.22 + pow(max(m, 0.0), 900.0) * 0.5) * u_night;
+    }
+    // Moon disc: a lit sphere with maria, larger than life so it reads on a phone.
+    const float MOON_R = 0.022;
+    if (m > cos(MOON_R * 1.05)) {
+        vec3 t = normalize(cross(moonDir, vec3(0.0, 1.0, 0.0)));
+        vec3 bt = cross(t, moonDir);
+        vec2 q = vec2(dot(rd, t), dot(rd, bt)) / MOON_R;
+        float r = length(q);
+        float z = sqrt(max(1.0 - r * r, 0.0));
+        vec3 sn = normalize(q.x * t + q.y * bt - z * moonDir);
+        float lit = smoothstep(-0.08, 0.25, dot(sn, u_sunDir + moonDir * 0.35));
+        float maria = 0.72 + 0.28 * smoothstep(0.35, 0.65, fbm3(q * 2.3 + 4.1));
+        maria *= 0.9 + 0.1 * fbm3(q * 9.0 + 1.3);
+        float limb = 0.75 + 0.25 * z;
+        float edge = smoothstep(1.0, 0.94, r);
+        float vis = mix(0.22, 1.0, u_night) * smoothstep(-0.03, 0.03, moonDir.y);
+        vec3 moon = vec3(0.92, 0.93, 0.98) * maria * limb * (0.03 + lit) * mix(0.9, 1.5, u_night);
+        col = mix(col, max(col, moon), edge * vis);
     }
     o0 = vec4(toneMap(col), 1.0);
 }
@@ -558,7 +575,7 @@ void main() {
     v_seed = seed;
     v_dist = distance(a_i0.xz, u_cam.xz);
     // Low down, the crowns overhead take most of the sky light.
-    v_under = mix(0.76, 1.0, smoothstep(0.0, 10.0, r.y));
+    v_under = mix(0.68, 1.0, smoothstep(0.0, 10.0, r.y));
     v_h = r.y;
     gl_Position = u_vp * vec4(wp, 1.0);
 }
@@ -637,9 +654,9 @@ void main() {
     vec3 alb = tex.rgb;
     if (foliage) {
         float l = dot(alb, vec3(0.3, 0.55, 0.15));
-        alb = mix(vec3(l), alb, 0.82) * vec3(0.86, 0.96, 0.8);
+        alb = mix(vec3(l), alb, 0.82) * vec3(0.7, 0.86, 0.64);
         // Sprig stems are brown; past a few metres they should melt into the needle mass.
-        float stem = clamp((alb.r - alb.g) * 6.0 + 0.2, 0.0, 1.0) * smoothstep(6.0, 30.0, v_dist);
+        float stem = clamp((alb.r - alb.g * 0.92) * 8.0 + 0.35, 0.0, 1.0) * smoothstep(4.0, 22.0, v_dist);
         alb = mix(alb, vec3(0.62, 0.8, 0.48) * l * 1.15, stem * 0.85);
     }
     float vary = 0.88 + 0.24 * fract(v_seed * 13.17);
@@ -664,7 +681,10 @@ void main() {
     }
     g_farShadow = canopyShadow(v_h);
     float sh = shadowAt(v_wp, n);
-    vec3 col = shade(alb, nm, v_wp, ao * v_under, sh, foliage ? 0.45 : 0.0);
+    // Crowns hand over to the same canopy rule the impostors use, so LOD1 and
+    // impostors at the switch distance carry the same light.
+    if (foliage) sh = mix(sh, g_farShadow, smoothstep(35.0, 100.0, v_dist));
+    vec3 col = shade(alb, nm, v_wp, ao * v_under, sh, foliage ? 0.4 : 0.0);
     col = applyFog(col, v_wp);
     float a = 1.0;
     if (foliage) {
@@ -740,20 +760,22 @@ void main() {
     float s = pick < v_blend ? mod(v_slice + 1.0, 8.0) : v_slice;
     vec2 inset = vec2(0.004, 0.002);
     vec2 uv = vec2((s + inset.x + v_uv.x * (1.0 - 2.0 * inset.x)) / 8.0, inset.y + v_uv.y * (1.0 - 2.0 * inset.y));
-    vec4 c = texture(u_ic, vec3(uv, v_layer));
     vec2 tdx = dFdx(uv * vec2(1024.0, 256.0));
     vec2 tdy = dFdy(uv * vec2(1024.0, 256.0));
-    float lod = max(0.5 * log2(max(dot(tdx, tdx), dot(tdy, tdy))), 0.0);
-    c.a *= 1.0 + lod * 0.35;
-    if (c.a < 0.25) discard;
-    vec4 nt = texture(u_in, vec3(uv, v_layer));
+    // Past mip 4 a slice is a few texels wide: alpha averages into a solid card
+    // and neighbouring slices bleed in, so far trees would turn into blocks.
+    float lod = min(max(0.5 * log2(max(dot(tdx, tdx), dot(tdy, tdy))), 0.0), 4.0);
+    vec4 c = textureLod(u_ic, vec3(uv, v_layer), lod);
+    c.a *= 1.0 + lod * 0.3;
+    if (c.a < 0.3) discard;
+    vec4 nt = textureLod(u_in, vec3(uv, v_layer), lod);
     vec3 nm = nt.xyz * 2.0 - 1.0;
     float cy = cos(v_yaw);
     float sy = sin(v_yaw);
     vec3 n = normalize(vec3(nm.x * cy - nm.z * sy, nm.y, nm.x * sy + nm.z * cy));
     g_farShadow = canopyShadow(v_h);
-    float sh = shadowAt(v_wp, n);
-    vec3 col = shade(c.rgb, n, v_wp, nt.a * mix(0.76, 1.0, smoothstep(0.0, 10.0, v_h)), sh, 0.35);
+    float sh = mix(shadowAt(v_wp, n), g_farShadow, smoothstep(35.0, 100.0, v_dist));
+    vec3 col = shade(c.rgb, n, v_wp, nt.a * mix(0.68, 1.0, smoothstep(0.0, 10.0, v_h)), sh, 0.4);
     float a = clamp((c.a - 0.5) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
     o0 = vec4(toneMap(applyFog(col, v_wp)), a);
 }
@@ -808,7 +830,16 @@ void main() {
         vec3 wood = triplanar(u_bc, v_lp, n, u_woodLayer, 0.9);
         // Paint evens out the grain: keep the texture as a soft brightness variation only.
         float wl = dot(wood, vec3(0.3, 0.55, 0.15));
-        alb = base * (0.45 + wl * 1.9);
+        vec3 paint = base * (0.5 + wl * 1.6);
+        // Old falu paint: chalky and uneven, worn to grey wood in patches and
+        // in rain streaks running down the logs.
+        float patches = smoothstep(0.5, 0.82, fbm3(vec2(v_lp.x + v_lp.z, v_lp.y) * 1.4 + 3.0));
+        float streaks = smoothstep(0.55, 0.9, fbm3(vec2((v_lp.x + v_lp.z) * 4.0, v_lp.y * 0.35)));
+        float wear = clamp(patches * 0.55 + streaks * 0.45, 0.0, 1.0);
+        vec3 grey = vec3(0.2, 0.18, 0.16) * (0.55 + wl * 2.2);
+        alb = mix(paint, grey, wear * 0.5);
+        float lum = dot(alb, vec3(0.3, 0.55, 0.15));
+        alb = mix(vec3(lum), alb, 0.72) * (0.9 + 0.2 * fbm3(v_lp.xy * 7.0 + v_lp.zy * 5.0));
     } else if (mat > 5.5 && mat < 6.5) {
         alb = triplanar(u_gc, v_lp, n, 3.0, 0.5) * base * 2.2;
     } else {
@@ -935,18 +966,33 @@ float lin(float d) {
     float z = d * 2.0 - 1.0;
     return 2.0 * u_nf.x * u_nf.y / (u_nf.y + u_nf.x - z * (u_nf.y - u_nf.x));
 }
-vec3 viewPos(vec2 uv) {
-    float z = lin(texture(u_depth, uv).r);
+// Depth is read by integer texel: at half resolution v_uv falls exactly on the
+// border between two full-resolution texels, and nearest sampling there picks
+// rows inconsistently, which bent the reconstructed normal into horizontal stripes.
+ivec2 g_size;
+vec3 viewAt(ivec2 t) {
+    t = clamp(t, ivec2(0), g_size - 1);
+    float z = lin(texelFetch(u_depth, t, 0).r);
+    vec2 uv = (vec2(t) + 0.5) / vec2(g_size);
     return vec3((uv * 2.0 - 1.0) / u_proj * z, z);
 }
+vec3 viewPos(vec2 uv) { return viewAt(ivec2(uv * vec2(g_size))); }
 void main() {
+    g_size = textureSize(u_depth, 0);
     float ao = 1.0;
-    float d0 = texture(u_depth, v_uv).r;
+    ivec2 c0 = ivec2(gl_FragCoord.xy) * 2;
+    float d0 = texelFetch(u_depth, c0, 0).r;
     if (u_aoOn > 0.5 && d0 < 0.99999) {
-        vec3 p = viewPos(v_uv);
-        vec3 px = viewPos(v_uv + vec2(u_texel.x, 0.0));
-        vec3 py = viewPos(v_uv + vec2(0.0, u_texel.y));
-        vec3 n = normalize(cross(px - p, py - p));
+        vec3 p = viewAt(c0);
+        // Per axis, take the neighbour on the same surface (smaller depth step).
+        vec3 xr = viewAt(c0 + ivec2(1, 0)) - p;
+        vec3 xl = p - viewAt(c0 - ivec2(1, 0));
+        vec3 yu = viewAt(c0 + ivec2(0, 1)) - p;
+        vec3 yd = p - viewAt(c0 - ivec2(0, 1));
+        vec3 dx = abs(xr.z) < abs(xl.z) ? xr : xl;
+        vec3 dy = abs(yu.z) < abs(yd.z) ? yu : yd;
+        vec3 n = normalize(cross(dx, dy));
+        vec2 uv0 = (vec2(c0) + 0.5) / vec2(g_size);
         float radius = 0.55;
         float pr = radius * u_proj.y / p.z * 0.5;
         float occ = 0.0;
@@ -956,14 +1002,14 @@ void main() {
             float r = (fi + 0.5) / 10.0;
             float a = a0 + fi * 2.399;
             vec2 off = vec2(cos(a), sin(a)) * pr * sqrt(r);
-            vec3 q = viewPos(v_uv + off);
+            vec3 q = viewPos(uv0 + off);
             vec3 dv = q - p;
             float l = length(dv);
             float cosv = dot(dv, n) / max(l, 1e-4);
             occ += max(cosv - 0.08, 0.0) * smoothstep(radius * 3.0, radius * 0.4, l);
         }
         ao = clamp(1.0 - occ / 10.0 * 1.9, 0.0, 1.0);
-        ao = mix(ao, 1.0, smoothstep(60.0, 140.0, p.z));
+        ao = mix(ao, 1.0, smoothstep(22.0, 60.0, p.z));
     }
     float rays = 0.0;
     if (u_rays > 0.001) {

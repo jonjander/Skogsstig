@@ -11,6 +11,7 @@ mod shaders;
 use crate::assets::Loaded;
 use crate::forest::{self, Fields, Inst, Kind, Palette, CHUNK, RES};
 use crate::meshbuild::{self, MeshData};
+use crate::quality::Quality;
 use crate::terrain::{self, Shape, WATER_Y};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use gl::{Mesh, Prog};
@@ -28,7 +29,6 @@ const MID_R: i32 = 16;
 const TILE: f32 = 400.0;
 const TILE_R: i32 = 9;
 const SHADOW: i32 = 1536;
-const SPLITS: [f32; 3] = [12.0, 40.0, 135.0];
 const FOG_FAR: f32 = 3500.0;
 const IMP_W: i32 = 128;
 const IMP_H: i32 = 256;
@@ -90,6 +90,7 @@ pub struct Frame {
     pub no_shadow: bool,
     pub ao: bool,
     pub stats: bool,
+    pub quality: Quality,
 }
 
 struct GpuLod {
@@ -202,6 +203,8 @@ pub struct Renderer {
     draws: Vec<Draw>,
     imp_draw: Draw,
     wood_layer: f32,
+    q: Quality,
+    splits: [f32; 3],
 }
 
 fn prog(gl: &Gl, name: &str, vs: &str, fs: &str, light: bool) -> Result<Prog, JsValue> {
@@ -406,6 +409,8 @@ impl Renderer {
             draws: Vec::new(),
             imp_draw: Draw::default(),
             wood_layer,
+            q: crate::quality::LEVELS[crate::quality::TOP],
+            splits: crate::quality::LEVELS[crate::quality::TOP].splits(),
         };
         r.bake_impostors(assets)?;
         let cam = Vec3::new(focus.x, terrain::sample_height(focus.x, focus.y, shape), focus.y);
@@ -415,21 +420,26 @@ impl Renderer {
     }
 
     pub fn render(&mut self, shape: &Shape, f: &Frame, w: i32, h: i32) -> Result<(), JsValue> {
+        self.q = f.quality;
+        self.splits = self.q.splits();
+        // Dynamic resolution: the scene renders smaller and the composite pass scales it up.
+        let sw = ((w as f32 * self.q.scale).round() as i32).max(2);
+        let sh = ((h as f32 * self.q.scale).round() as i32).max(2);
         self.sync(shape, f.focus, f.yaw, f.cam, f.tree_salt, false)?;
-        self.ensure_targets(w, h)?;
+        self.ensure_targets(sw, sh)?;
         self.gather(f);
         self.upload_instances();
         if f.stats {
             self.log_stats();
         }
-        let shadows = self.shadow_on && !f.no_shadow && f.light_dir.y > 0.04;
+        let shadows = self.shadow_on && !f.no_shadow && self.q.cascades > 0 && f.light_dir.y > 0.04;
         if shadows {
             self.draw_shadow_maps(f, w as f32 / h.max(1) as f32);
         }
         let gl = self.gl.clone();
         let t = self.targets.as_ref().ok_or_else(|| JsValue::from_str("targets"))?;
         gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.msaa));
-        gl.viewport(0, 0, w, h);
+        gl.viewport(0, 0, sw, sh);
         gl.depth_mask(true);
         gl.color_mask(true, true, true, true);
         gl.clear_color(0.0, 0.0, 0.0, 1.0);
@@ -503,7 +513,7 @@ impl Renderer {
         self.model.f1(&gl, "u_mode", 0.0);
         self.model.f1(&gl, "u_windAmp", 1.0);
         for d in &self.draws {
-            let band = band_for(self.models[d.model].kind, d.lod, self.models[d.model].lods.len());
+            let band = band_for(self.models[d.model].kind, d.lod, self.models[d.model].lods.len(), self.q.lod);
             self.model.f4(&gl, "u_band", band);
             self.draw_batch(d, d.bins[3]);
         }
@@ -514,7 +524,7 @@ impl Renderer {
             self.impostor.f4v(&gl, "u_imp", &self.imp_info);
             self.impostor.tex(&gl, "u_ic", Gl::TEXTURE_2D_ARRAY, &self.imp_c);
             self.impostor.tex(&gl, "u_in", Gl::TEXTURE_2D_ARRAY, &self.imp_n);
-            self.impostor.f4(&gl, "u_band", band_for(Kind::Tree, LOD_IMP, 2));
+            self.impostor.f4(&gl, "u_band", band_for(Kind::Tree, LOD_IMP, 2, self.q.lod));
             gl.bind_vertex_array(Some(&self.imp_vao));
             self.point_instances(self.imp_draw.start);
             gl.draw_elements_instanced_with_i32(Gl::TRIANGLES, 6, Gl::UNSIGNED_INT, 0, self.imp_draw.bins[3]);
@@ -536,7 +546,7 @@ impl Renderer {
         self.draw_sprites(f);
         self.draw_blobs(f);
 
-        self.post(f, w, h);
+        self.post(f, sw, sh, w, h);
         Ok(())
     }
 
@@ -568,7 +578,8 @@ impl Renderer {
         p.f1(gl, "u_night", f.night);
         p.f1(gl, "u_exposure", f.exposure);
         p.m4v(gl, "u_csm", &self.csm);
-        p.f4(gl, "u_split", [SPLITS[0], SPLITS[1], SPLITS[2], if shadows { 1.0 } else { 0.0 }]);
+        let s = self.splits;
+        p.f4(gl, "u_split", [s[0], s[1], s[2], if shadows { 1.0 } else { 0.0 }]);
         p.tex(gl, "u_shadow", Gl::TEXTURE_2D_ARRAY, &self.shadow_tex);
         p.f3(gl, "u_firePos", f.fire_pos);
         p.f1(gl, "u_fire", f.fire);
@@ -606,21 +617,27 @@ impl Renderer {
         let frustum = Frustum::new(&f.vp);
         let cam = f.cam;
         let models = &self.models;
+        let splits = self.splits;
+        let lod_scale = self.q.lod;
+        let plants = self.q.plants;
         let push = |i: &Inst, lists: &mut Vec<[[Vec<f32>; 4]; 3]>, imp: &mut [Vec<f32>; 4]| {
             let gm = &models[i.model as usize];
+            if plants < 1.0 && matches!(gm.kind, Kind::Grass | Kind::Bilberry | Kind::Fern | Kind::Litter) && (i.seed * 7.31 + 0.13).fract() > plants {
+                return;
+            }
             let d = Vec2::new(i.x - cam.x, i.z - cam.z).length();
-            let bin = if d < SPLITS[0] + 6.0 {
+            let bin = if d < splits[0] + 6.0 {
                 0
-            } else if d < SPLITS[1] + 10.0 {
+            } else if d < splits[1] + 10.0 {
                 1
-            } else if d < SPLITS[2] + 14.0 {
+            } else if d < splits[2] + 14.0 {
                 2
             } else {
                 3
             };
             let nl = gm.lods.len();
             for lod in 0..3 {
-                let b = band_for(gm.kind, lod, nl);
+                let b = band_for(gm.kind, lod, nl, lod_scale);
                 if lod < nl && d >= b[0] && d < b[3] {
                     i.pack(&mut lists[i.model as usize][lod][bin]);
                 }
@@ -724,9 +741,10 @@ impl Renderer {
 
     fn draw_shadow_maps(&mut self, f: &Frame, aspect: f32) {
         let gl = self.gl.clone();
-        let far = SPLITS;
+        let far = self.splits;
+        let n = self.q.cascades.min(3);
         let tan = (f.fov * 0.5).tan();
-        for c in 0..3 {
+        for c in 0..n {
             self.csm[c] = cascade_matrix(f.cam, f.fwd, f.light_dir, 0.1, far[c], tan, aspect);
         }
         gl.active_texture(Gl::TEXTURE0 + 7);
@@ -740,7 +758,7 @@ impl Renderer {
         gl.color_mask(false, false, false, false);
         gl.enable(Gl::POLYGON_OFFSET_FILL);
         gl.polygon_offset(1.5, 3.0);
-        for c in 0..3 {
+        for c in 0..n {
             gl.framebuffer_texture_layer(Gl::FRAMEBUFFER, Gl::DEPTH_ATTACHMENT, Some(&self.shadow_tex), 0, c as i32);
             gl.clear(Gl::DEPTH_BUFFER_BIT);
             let m = self.csm[c];
@@ -830,7 +848,7 @@ impl Renderer {
         gl.disable(Gl::BLEND);
     }
 
-    fn post(&self, f: &Frame, w: i32, h: i32) {
+    fn post(&self, f: &Frame, w: i32, h: i32, out_w: i32, out_h: i32) {
         let gl = &self.gl;
         let Some(t) = self.targets.as_ref() else { return };
         gl.bind_framebuffer(Gl::READ_FRAMEBUFFER, Some(&t.msaa));
@@ -866,11 +884,11 @@ impl Renderer {
         }
         self.ao_prog.f3(gl, "u_sunScreen", Vec3::new(sun_uv.x, sun_uv.y, 0.0));
         self.ao_prog.f1(gl, "u_rays", rays);
-        self.ao_prog.f1(gl, "u_aoOn", if f.ao { 1.0 } else { 0.0 });
+        self.ao_prog.f1(gl, "u_aoOn", if f.ao && self.q.ao { 1.0 } else { 0.0 });
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
         gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
-        gl.viewport(0, 0, w, h);
+        gl.viewport(0, 0, out_w, out_h);
         gl.use_program(Some(&self.composite.p));
         self.composite.tex(gl, "u_color", Gl::TEXTURE_2D, &t.color);
         self.composite.tex(gl, "u_ao", Gl::TEXTURE_2D, &t.ao);
@@ -1250,7 +1268,19 @@ fn grid_indices(res: usize) -> Vec<u32> {
 }
 
 /// Distance bands per kind and level: [fade-in start, fade-in end, fade-out start, fade-out end].
-fn band_for(kind: Kind, lod: usize, nlods: usize) -> [f32; 4] {
+fn band_for(kind: Kind, lod: usize, nlods: usize, scale: f32) -> [f32; 4] {
+    let b = base_band(kind, lod, nlods);
+    if b[0] >= NEVER[0] {
+        return b;
+    }
+    // The impostor horizon stays put so the far forest never thins out.
+    if kind == Kind::Tree && lod >= LOD_IMP {
+        return [b[0] * scale, b[1] * scale, b[2], b[3]];
+    }
+    b.map(|v| v * scale)
+}
+
+fn base_band(kind: Kind, lod: usize, nlods: usize) -> [f32; 4] {
     let single = nlods < 2;
     match (kind, lod) {
         (Kind::Tree, 0) => [0.0, 0.0, 10.0, 15.0],

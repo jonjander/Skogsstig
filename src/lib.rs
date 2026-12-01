@@ -1,5 +1,6 @@
 pub mod assets_gen;
 pub mod forest;
+pub mod quality;
 pub mod terrain;
 
 #[cfg(target_arch = "wasm32")]

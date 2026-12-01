@@ -300,9 +300,9 @@ pub fn trees(shape: &Shape, cx: i32, cz: i32, salt: i32, pal: &Palette, fields: 
             let z = cz as f32 * CHUNK + (j as f32 + 0.1 + 0.8 * r(1)) * cell;
             let s = fields.at(x, z);
             let edge_birch = z < 220.0 && z > 9.0 && r(2) < 0.05 && terrain::dist_to_spine(x, z) > 12.0;
-            let p = s.mask * (0.22 + 0.78 * s.clump);
+            let p = s.mask * (0.34 + 0.66 * s.clump);
             let young_gap = s.mask > 0.35 && s.clump < 0.4 && r(9) < 0.045;
-            if !(r(3) < p * 0.72 || edge_birch || young_gap) {
+            if !(r(3) < p * 0.92 || edge_birch || young_gap) {
                 continue;
             }
             if !path_clear(shape, x, z, 11.0, 3.4) || blocks_knob_view(x, z) {
@@ -322,7 +322,7 @@ pub fn trees(shape: &Shape, cx: i32, cz: i32, salt: i32, pal: &Palette, fields: 
                 out.push(Inst { model: pick(list, r(6)), x, y, z, scale: 1.6 + r(7) * 2.4, yaw, nx: 0.0, nz: 0.0, seed });
                 continue;
             }
-            let birch = edge_birch || r(6) < s.birch * 0.75 + (1.0 - s.mask) * 0.12;
+            let birch = edge_birch || r(6) < s.birch * 0.5 + (1.0 - s.mask) * 0.1;
             let pine = !birch && r(7) < s.pine;
             let snag = !birch && r(8) < 0.03 + 0.04 * s.clump * (1.0 - s.pine);
             let (model, scale) = if snag {
@@ -444,7 +444,9 @@ pub fn cover(shape: &Shape, cx: i32, cz: i32, salt: i32, pal: &Palette, fields: 
             let r = |k: i32| rnd(gi, gj, salt + 501, k);
             let x = ox + (i as f32 + r(0)) * cell;
             let z = oz + (j as f32 + r(1)) * cell;
-            if z.abs() < 6.2 && x.abs() < 720.0 {
+            // The road verge ends raggedly; a straight cut-off line reads as a trimmed hedge.
+            let verge = 6.2 + terrain::fbm01(x, z, 1.0 / 7.0, 2, 83) * 5.0;
+            if z.abs() < verge && x.abs() < 720.0 {
                 continue;
             }
             let s = fields.at(x, z);
@@ -471,7 +473,8 @@ pub fn cover(shape: &Shape, cx: i32, cz: i32, salt: i32, pal: &Palette, fields: 
             let patch_f = smoothstep(0.42, 0.7, terrain::fbm01(x, z, 1.0 / 13.0, 2, 71));
             let bil = s.mask * (0.3 + 0.6 * s.pine) * (1.0 - s.wet * 0.6) * patch_b;
             let fern = s.mask * (0.12 + 0.88 * s.wet) * (1.0 - s.pine * 0.55) * patch_f * 0.55;
-            let grass = (1.0 - s.mask) * 0.5 + edge * 0.45 + 0.04;
+            let patch_g = smoothstep(0.32, 0.68, terrain::fbm01(x, z, 1.0 / 6.0, 2, 91));
+            let grass = ((1.0 - s.mask) * 0.5 + edge * 0.45 + 0.04) * (0.2 + 0.8 * patch_g);
             let total = bil + fern + grass;
             let fill = (0.2 + total * 0.7).min(0.9);
             if r(2) > fill {
@@ -489,7 +492,7 @@ pub fn cover(shape: &Shape, cx: i32, cz: i32, salt: i32, pal: &Palette, fields: 
                     (pick(&pal.fern_small, r(6)), 1.8 + r(7) * 1.4, 0.5)
                 }
             } else {
-                (pick(&pal.grass, r(6)), 0.5 + r(7) * 0.55, 0.6)
+                (pick(&pal.grass, r(6)), 0.45 + r(7) * r(7) * 1.1, 0.6)
             };
             out.push(Inst { model, x, y: y - 0.02, z, scale, yaw, nx: nx * tilt, nz: nz * tilt, seed });
         }
