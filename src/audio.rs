@@ -1,10 +1,17 @@
-//! A little wind, footsteps, the car, and later a fire. No stingers.
+//! A little wind, footsteps on what is underfoot, the car, and later a fire. No stingers.
 
-use wasm_bindgen::JsValue;
+use crate::terrain::Ground;
+use js_sys::ArrayBuffer;
+use std::cell::RefCell;
+use std::rc::Rc;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     AudioBuffer, AudioBufferSourceNode, AudioContext, BiquadFilterNode, BiquadFilterType, GainNode,
     OscillatorNode, OscillatorType,
 };
+
+type Steps = Rc<RefCell<Vec<(Ground, AudioBuffer)>>>;
 
 pub struct Audio {
     ctx: AudioContext,
@@ -12,12 +19,26 @@ pub struct Audio {
     wind: GainNode,
     fire: GainNode,
     car: GainNode,
-    step: AudioBuffer,
+    blip_buf: AudioBuffer,
+    steps: Steps,
     step_time: f32,
+    last: usize,
+}
+
+fn surface_of(name: &str) -> Ground {
+    if name.contains("asphalt") {
+        Ground::Asphalt
+    } else if name.contains("gravel") {
+        Ground::Gravel
+    } else if name.contains("path") {
+        Ground::Path
+    } else {
+        Ground::Forest
+    }
 }
 
 impl Audio {
-    pub fn start() -> Result<Self, JsValue> {
+    pub fn start(sounds: &[(String, ArrayBuffer)]) -> Result<Self, JsValue> {
         let ctx = AudioContext::new()?;
         let _ = ctx.resume();
         let master = ctx.create_gain()?;
@@ -66,23 +87,31 @@ impl Audio {
         car.connect_with_audio_node(&master)?;
         osc.start()?;
 
-        let step = noise(&ctx, 0.09)?;
-        Ok(Self {
-            ctx,
-            master,
-            wind,
-            fire,
-            car,
-            step,
-            step_time: 0.0,
-        })
+        let steps: Steps = Rc::new(RefCell::new(Vec::new()));
+        for (name, data) in sounds {
+            let surface = surface_of(name);
+            let copy = data.slice(0);
+            let promise = ctx.decode_audio_data(&copy)?;
+            let steps = steps.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(v) = JsFuture::from(promise).await {
+                    if let Ok(buf) = v.dyn_into::<AudioBuffer>() {
+                        steps.borrow_mut().push((surface, buf));
+                    }
+                }
+            });
+        }
+
+        let blip_buf = noise(&ctx, 0.09)?;
+        Ok(Self { ctx, master, wind, fire, car, blip_buf, steps, step_time: 0.0, last: usize::MAX })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         dt: f32,
         speed: f32,
-        on_road: bool,
+        surface: Ground,
         car_dist: f32,
         car_on: bool,
         fire_dist: f32,
@@ -92,42 +121,62 @@ impl Audio {
         let _ = self.ctx.resume();
         let wind = (0.045 + speed * 0.004).min(0.09);
         self.wind.gain().set_value(wind);
-        let fire_amp = if fire > 0.05 {
-            (fire * 0.08 / (1.0 + fire_dist * 0.08)).min(0.08)
-        } else {
-            0.0
-        };
+        let fire_amp = if fire > 0.05 { (fire * 0.08 / (1.0 + fire_dist * 0.08)).min(0.08) } else { 0.0 };
         self.fire.gain().set_value(fire_amp);
-        let car_amp = if car_on {
-            (0.05 / (1.0 + car_dist * 0.04)).min(0.05)
-        } else {
-            0.0
-        };
+        let car_amp = if car_on { (0.05 / (1.0 + car_dist * 0.04)).min(0.05) } else { 0.0 };
         self.car.gain().set_value(car_amp);
 
         if speed > 0.6 {
             self.step_time -= dt;
-            let interval = if speed > 5.0 { 0.32 } else { 0.5 };
             if self.step_time <= 0.0 {
-                self.step_time = interval;
-                let rate = if on_road { 0.7 } else { 1.15 };
-                let amp = if on_road { 0.12 } else { 0.08 };
-                let _ = self.blip(rate, amp);
+                let interval = (0.64 - speed * 0.048).clamp(0.27, 0.62);
+                self.step_time = interval * (0.94 + js_rand() * 0.12);
+                let _ = self.footstep(surface, speed);
             }
         } else {
-            self.step_time = 0.05;
+            self.step_time = 0.08;
         }
-        if birds {
-            // A single distant bird, rarely, and only while the place is still ordinary.
-            if js_rand() < dt * 0.03 {
-                let _ = self.blip(2.4 + js_rand() * 0.8, 0.03);
-            }
+        if birds && js_rand() < dt * 0.03 {
+            let _ = self.blip(2.4 + js_rand() * 0.8, 0.03);
         }
+    }
+
+    fn footstep(&mut self, surface: Ground, speed: f32) -> Result<(), JsValue> {
+        let steps = self.steps.borrow();
+        let pool: Vec<usize> = (0..steps.len()).filter(|&i| steps[i].0 == surface).collect();
+        if pool.is_empty() {
+            drop(steps);
+            let rate = if surface == Ground::Asphalt { 0.7 } else { 1.15 };
+            return self.blip(rate, 0.08);
+        }
+        // Never the same sample twice in a row.
+        let mut pick = pool[(js_rand() * pool.len() as f32) as usize % pool.len()];
+        if pick == self.last && pool.len() > 1 {
+            let k = pool.iter().position(|&p| p == pick).unwrap_or(0);
+            pick = pool[(k + 1 + (js_rand() * (pool.len() - 1) as f32) as usize) % pool.len()];
+        }
+        self.last = pick;
+        let base = match surface {
+            Ground::Asphalt => 0.34,
+            Ground::Gravel => 0.42,
+            Ground::Path => 0.38,
+            Ground::Forest => 0.30,
+        };
+        let run = terrain_run(speed);
+        let src: AudioBufferSourceNode = self.ctx.create_buffer_source()?;
+        src.set_buffer(Some(&steps[pick].1));
+        src.playback_rate().set_value(0.9 + js_rand() * 0.2 + run * 0.06);
+        let g = self.ctx.create_gain()?;
+        g.gain().set_value(base * (0.72 + js_rand() * 0.28) * (1.0 + run * 0.35));
+        src.connect_with_audio_node(&g)?;
+        g.connect_with_audio_node(&self.master)?;
+        src.start()?;
+        Ok(())
     }
 
     fn blip(&self, rate: f32, amp: f32) -> Result<(), JsValue> {
         let src: AudioBufferSourceNode = self.ctx.create_buffer_source()?;
-        src.set_buffer(Some(&self.step));
+        src.set_buffer(Some(&self.blip_buf));
         src.playback_rate().set_value(rate);
         let g = self.ctx.create_gain()?;
         let now = self.ctx.current_time();
@@ -138,6 +187,10 @@ impl Audio {
         src.start()?;
         Ok(())
     }
+}
+
+fn terrain_run(speed: f32) -> f32 {
+    ((speed - 3.0) / 3.5).clamp(0.0, 1.0)
 }
 
 fn noise(ctx: &AudioContext, seconds: f32) -> Result<AudioBuffer, JsValue> {

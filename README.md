@@ -14,7 +14,11 @@ Det börjar som en vanlig skog. Bilens lyktor, en lång väg, sedan träd. Oron 
 
 ## Så spelar man
 
-Klicka på **Börja gå**. På en dator tittar musen, `W A S D` går och `Shift` springer. På en telefon går vänster tumme, höger tumme tittar, och **Spring** håller farten. Håll dig på stigen om du vill att den ska finnas kvar. Långt in bland träden räcker det att gå av och vända sig om.
+Klicka på **Börja gå** när skogen har laddat (runt 18 MB). På en dator tittar musen, `W A S D` går och håll `Shift` för att springa. På en telefon går vänster tumme och höger tumme tittar. Håll **Spring** eller dra tummen förbi kanten på spaken för att springa. Håll dig på stigen om du vill att den ska finnas kvar. Långt in bland träden räcker det att gå av och vända sig om. Smalare stigar slingrar genom skogen, och de som tappat bort sig kan hitta tillbaka på dem.
+
+Ett dygn är runt 40 minuter, och natten är kort.
+
+Modeller, texturer och ljud är CC0 från Poly Haven, ambientCG och Kenney. Se `ASSETS.md`.
 
 ## Bygga
 
