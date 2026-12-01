@@ -796,6 +796,72 @@ def birch_sprites():
     return layer, rects
 
 
+def grass_sprites():
+    """Grass tufts drawn blade by blade: tapered, curved, dark at the base and pale at
+    the tips, with a few dry blades and seed stalks. Soft and airy instead of the
+    photographed cut-out clumps."""
+    S = 1024
+    cells = 2
+    cw = S // cells
+    canvas = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    rng = np.random.default_rng(9)
+    rects = []
+    for ci in range(cells):
+        cell = Image.new("RGBA", (cw, S), (0, 0, 0, 0))
+        d = ImageDraw.Draw(cell)
+        blades = 46 + ci * 10
+        for b in range(blades):
+            x0 = cw / 2 + rng.normal() * cw * 0.14
+            length = rng.uniform(0.3, 0.9) * S * (0.8 + 0.1 * ci)
+            lean = rng.normal() * 0.42
+            bend = rng.normal() * 0.5
+            dry = rng.random() < 0.14
+            w0 = rng.uniform(4.0, 7.0)
+            base = np.array([44, 52, 28]) * rng.uniform(0.8, 1.1)
+            tip = np.array([160, 150, 98]) if dry else np.array([112, 122, 66]) * rng.uniform(0.85, 1.15)
+            steps = 14
+            # Keep every blade inside its cell; a clipped blade shows as a hard vertical edge.
+            room = cw / 2 - 12 - abs(x0 - cw / 2)
+            reach = max(abs(math.sin(lean + bend * t * t)) for t in np.linspace(0, 1, 8)) * length
+            if reach > room:
+                k_s = room / max(reach, 1e-3)
+                lean *= k_s
+                bend *= k_s
+            prev = None
+            for k in range(steps + 1):
+                t = k / steps
+                ang = lean + bend * t * t
+                x = x0 + math.sin(ang) * length * t
+                y = S - 2 - math.cos(ang) * length * t
+                w = max(w0 * (1.0 - t) ** 0.8, 0.6)
+                nx, ny = math.cos(ang), math.sin(ang)
+                pts = ((x - nx * w, y - ny * w), (x + nx * w, y + ny * w))
+                if prev is not None:
+                    c = base + (tip - base) * min(t * 1.3, 1.0)
+                    fill = tuple(int(v) for v in np.clip(c, 0, 255)) + (255,)
+                    d.polygon([prev[0], prev[1], pts[1], pts[0]], fill=fill)
+                prev = pts
+        for s in range(1 + ci % 2):
+            x0 = cw / 2 + rng.normal() * cw * 0.1
+            top = S - rng.uniform(0.75, 0.97) * S
+            ang = rng.normal() * 0.15
+            xt = x0 + math.sin(ang) * (S - top)
+            d.line([(x0, S - 2), (xt, top)], fill=(120, 118, 70, 255), width=3)
+            for k in range(14):
+                t = k / 14
+                px = xt + (x0 - xt) * t * 0.25 + rng.normal() * 4
+                py = top + (S - top) * t * 0.25
+                d.ellipse([px - 2, py - 4, px + 2, py + 4], fill=(140, 132, 88, 255))
+        canvas.alpha_composite(cell, (ci * cw, 0))
+        cx = (ci * cw + cw / 2) / S
+        rects.append((np.array([cx, 1.0]), np.array([cx, 0.03]), (cw / 2 - 4) / S, 1))
+    color = canvas.convert("RGB")
+    alpha = canvas.getchannel("A")
+    normal = normal_from_height(color.convert("L").filter(ImageFilter.GaussianBlur(1.0)), 1.0)
+    layer = LEAF.add("grass", color, normal, alpha)
+    return layer, rects
+
+
 def blueberry_sprites():
     """Bilberry sprigs: thin green stems with small photographed leaves (ambientCG LeafSet009)."""
     leaves = leaf_cutouts("LeafSet009")
@@ -1093,14 +1159,9 @@ def main():
     prop("pine_roots", "roots", [2200], cls=OPAQUE, sink=0.2)
     print("ground cover", flush=True)
     fern()
-    gbase = ph("grass_medium_01", "textures")
-    gl = leaf_layer("grass", os.path.join(gbase, "grass_medium_01_diff_1k.jpg"),
-                    os.path.join(gbase, "grass_medium_01_alpha_1k.png"),
-                    os.path.join(gbase, "grass_medium_01_nor_gl_1k.jpg"))
-    tufts = sprite_rects(os.path.join(gbase, "grass_medium_01_alpha_1k.png"), (0.0, 0.8, 1.0, 1.0), 0.003)
-    print("  grass tufts", len(tufts), flush=True)
+    gl, tufts = grass_sprites()
     for k in range(3):
-        card_plant(f"grass_{k}", "grass", gl, tufts, 4, 0.45 + 0.15 * k, 0.05, 40 + k)
+        card_plant(f"grass_{k}", "grass", gl, tufts, 4, 0.34 + 0.1 * k, 0.1, 40 + k, ao_base=0.62, tilt=0.18)
     bb, brects = blueberry_sprites()
     for k in range(3):
         card_plant(f"bilberry_{k}", "bilberry", bb, brects, 5, 0.32 + 0.06 * k, 0.12, 60 + k, ao_base=0.35, tilt=0.15)

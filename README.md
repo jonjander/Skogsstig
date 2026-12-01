@@ -18,6 +18,8 @@ Klicka på **Börja gå** när skogen har laddat (runt 18 MB). På en dator titt
 
 Ett dygn är runt 40 minuter, och natten är kort.
 
+Kvaliteten anpassar sig efter hur fort enheten ritar: upplösning, skuggor, markväxter och detaljavstånd skruvas ner när bildrutorna blir långsamma och upp igen när det finns marginal. Lägg till `?fps=1` i adressen för att se bildfrekvens, bildtid och kvalitetsnivå. `?q=0` till `?q=5` låser en nivå.
+
 Modeller, texturer och ljud är CC0 från Poly Haven, ambientCG och Kenney. Se `ASSETS.md`.
 
 ## Bygga

@@ -113,6 +113,23 @@ blockquote p {
   color: #d7d2c6;
   white-space: pre;
 }
+#fps {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 0.4rem);
+  right: 0.6rem;
+  margin: 0;
+  padding: 0.15rem 0.4rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.72rem;
+  color: #e6e1d4;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: 0.3rem;
+  pointer-events: none;
+  z-index: 6;
+}
+#fps[hidden] {
+  display: none;
+}
 #fail {
   top: 40vh;
   background: rgba(12, 14, 12, 0.8);

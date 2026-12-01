@@ -28,13 +28,11 @@ PH_MODELS = [
     "fern_02",
     "dry_branches_medium_01",
     "pine_roots",
-    "grass_medium_01",
 ]
 PH_MODEL_EXTRA = {
     "fern_02": ["Alpha"],
     "fir_tree_01": ["twig_alpha"],
     "pine_tree_01": ["twig_alpha"],
-    "grass_medium_01": ["Alpha"],
 }
 PH_TEXTURES = [
     "forest_leaves_04",

@@ -310,7 +310,7 @@ pub fn cabin(shape: &Shape) -> MeshData {
         ground = ground.min(y_at(shape, c.x + dx, c.y + dz));
     }
     let o = Vec3::new(c.x, ground + 0.32, c.y);
-    let falu = [0.47, 0.21, 0.17];
+    let falu = [0.5, 0.24, 0.2];
     let trim = [0.86, 0.84, 0.78];
     let roof = [0.30, 0.28, 0.27];
     let stone = [0.62, 0.62, 0.60];
@@ -438,63 +438,52 @@ pub fn tower(shape: &Shape) -> MeshData {
     let o = Vec3::new(t.x, y, t.y);
     let steel = [0.45, 0.46, 0.48];
     let dark = [0.18, 0.19, 0.20];
+    // A tapering steel lattice mast: X bracing on every face so the
+    // silhouette reads as a truss, a platform with a railing, and an antenna.
     let h = 26.0;
     let base = 3.2;
-    let top = 0.7;
-    let legs_b = [
-        Vec3::new(-base, 0.0, -base),
-        Vec3::new(base, 0.0, -base),
-        Vec3::new(base, 0.0, base),
-        Vec3::new(-base, 0.0, base),
-    ];
-    let legs_t = [
-        Vec3::new(-top, h, -top),
-        Vec3::new(top, h, -top),
-        Vec3::new(top, h, top),
-        Vec3::new(-top, h, top),
-    ];
+    let top = 1.0;
+    let at = |t: f32, i: usize| {
+        let w = lerp_w(base, top, t);
+        let (x, z) = corner(w, i);
+        o + Vec3::new(x, h * t, z)
+    };
     for i in 0..4 {
-        beam(&mut m, o + legs_b[i], o + legs_t[i], 0.11, steel, 4.0);
+        beam(&mut m, at(0.0, i), at(1.0, i), 0.13, steel, 4.0);
     }
-    let levels = 6;
-    for level in 0..levels {
-        let t0 = level as f32 / levels as f32;
-        let t1 = (level as f32 + 0.55) / levels as f32;
-        let w0 = lerp_w(base, top, t0);
-        let w1 = lerp_w(base, top, t1);
-        let y0 = h * t0;
-        let y1 = h * t1.min(1.0);
+    let sections = 8;
+    for k in 0..sections {
+        let t0 = k as f32 / sections as f32;
+        let t1 = (k + 1) as f32 / sections as f32;
         for i in 0..4 {
             let j = (i + 1) % 4;
-            let a = corner(w0, i);
-            let b = corner(w0, j);
-            beam(
-                &mut m,
-                o + Vec3::new(a.0, y0, a.1),
-                o + Vec3::new(b.0, y0, b.1),
-                0.05,
-                steel,
-                4.0,
-            );
-            let c = corner(w1, j);
-            beam(
-                &mut m,
-                o + Vec3::new(a.0, y0, a.1),
-                o + Vec3::new(c.0, y1, c.1),
-                0.035,
-                dark,
-                4.0,
-            );
+            beam(&mut m, at(t0, i), at(t0, j), 0.06, steel, 4.0);
+            beam(&mut m, at(t0, i), at(t1, j), 0.045, dark, 4.0);
+            beam(&mut m, at(t0, j), at(t1, i), 0.045, dark, 4.0);
         }
     }
-    beam(
-        &mut m,
-        o + Vec3::Y * h,
-        o + Vec3::Y * (h + 3.2),
-        0.06,
-        steel,
-        4.0,
-    );
+    let ph = o + Vec3::Y * h;
+    box_at(&mut m, ph + Vec3::new(-1.6, -0.08, -1.6), ph + Vec3::new(1.6, 0.06, 1.6), dark, 4.0);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let (ax, az) = corner(1.6, i);
+        let (bx, bz) = corner(1.6, j);
+        beam(&mut m, ph + Vec3::new(ax, 0.0, az), ph + Vec3::new(ax, 1.1, az), 0.04, steel, 4.0);
+        beam(&mut m, ph + Vec3::new(ax, 1.1, az), ph + Vec3::new(bx, 1.1, bz), 0.035, steel, 4.0);
+        beam(&mut m, ph + Vec3::new(ax, 0.55, az), ph + Vec3::new(bx, 0.55, bz), 0.025, steel, 4.0);
+    }
+    beam(&mut m, ph, ph + Vec3::Y * 6.5, 0.08, steel, 4.0);
+    for (k, yy) in [2.2f32, 3.6].iter().enumerate() {
+        let a = k as f32 * 2.1 + 0.4;
+        let d = Vec3::new(a.sin(), 0.0, a.cos());
+        let c = ph + Vec3::Y * *yy + d * 0.35;
+        beam(&mut m, c - d * 0.12, c + d * 0.12, 0.38, [0.62, 0.63, 0.64], 4.0);
+    }
+    for k in 0..3 {
+        let a = k as f32 * 2.094;
+        let d = Vec3::new(a.sin(), 0.0, a.cos());
+        beam(&mut m, ph + Vec3::Y * 5.0 + d * 0.1, ph + Vec3::Y * 6.2 + d * 0.1, 0.05, steel, 4.0);
+    }
     // Equipment shed. Ordinary.
     box_at(
         &mut m,

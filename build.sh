@@ -32,5 +32,5 @@ fi
 cp web/index.html web/style.css docs/
 rm -rf docs/assets
 cp -R web/assets docs/assets
-sed -i 's|skogsstig_bg.wasm|skogsstig_bg.wasm?v=r6|' docs/skogsstig.js
+sed -i 's|skogsstig_bg.wasm|skogsstig_bg.wasm?v=r7|' docs/skogsstig.js
 touch docs/.nojekyll

@@ -8,7 +8,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{HtmlImageElement, Response};
 
-const VERSION: &str = "r6";
+const VERSION: &str = "r7";
 
 pub struct Lod {
     pub nverts: u32,
