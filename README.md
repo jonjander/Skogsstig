@@ -31,6 +31,10 @@ rustup target add wasm32-unknown-unknown
 python3 -m http.server 8080 --directory docs
 ```
 
+## Agentfärdigheter
+
+`.agents/skills/` innehåller agentfärdigheter från [mattpocock/skills](https://github.com/mattpocock/skills), som Cursor läser in. Ursprung, licens och hur de uppdateras står i `.agents/skills/UPSTREAM.md`.
+
 ## Senare
 
 Det här är en vandring, inte hela sagan. Kvar till en senare version: grinden och stegen vid masten, labyrinten i stugan, ett riktigt inventarium, och telefonen som något mer än en ruta utan täckning.
