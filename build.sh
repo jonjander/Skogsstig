@@ -26,5 +26,5 @@ fi
 "$bindgen" --out-dir docs --target web --no-typescript \
   target/wasm32-unknown-unknown/release/skogsstig.wasm
 cp web/index.html web/style.css docs/
-sed -i 's|skogsstig_bg.wasm|skogsstig_bg.wasm?v=r4|' docs/skogsstig.js
+sed -i 's|skogsstig_bg.wasm|skogsstig_bg.wasm?v=r5|' docs/skogsstig.js
 touch docs/.nojekyll

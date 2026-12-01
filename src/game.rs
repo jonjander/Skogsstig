@@ -126,6 +126,9 @@ struct Sim {
     speed: f32,
     locked: bool,
     touch: bool,
+    walk: bool,
+    no_shadow: bool,
+    fast: bool,
 }
 
 struct Fingers {
@@ -190,7 +193,9 @@ fn run() -> Result<(), JsValue> {
     let demo_name = query(&search, "demo");
     let hide_ui = query(&search, "hideui").as_deref() == Some("1");
     let hud = query(&search, "hud").as_deref() == Some("1");
-    let sim = Sim::open(demo_name.as_deref(), hide_ui, hud);
+    let no_shadow = query(&search, "noshadow").as_deref() == Some("1");
+    let fast = query(&search, "fast").as_deref() == Some("1");
+    let sim = Sim::open(demo_name.as_deref(), hide_ui, hud, no_shadow, fast);
     let focus = Vec2::new(sim.x, sim.z);
     let renderer = Renderer::new(gl, &sim.shape, focus, sim.tree_salt())?;
     let ui = Ui {
@@ -410,7 +415,8 @@ impl App {
         if !(dt.is_finite()) || dt < 0.0 {
             dt = 0.0;
         }
-        dt = dt.min(0.05);
+        let cap = if self.sim.fast { 0.08 } else { 0.05 };
+        dt = dt.min(cap);
         if self.sim.still {
             dt = 0.0;
         }
@@ -608,7 +614,7 @@ struct Built {
 }
 
 impl Sim {
-    fn open(demo: Option<&str>, hide_ui: bool, hud: bool) -> Self {
+    fn open(demo: Option<&str>, hide_ui: bool, hud: bool, no_shadow: bool, fast: bool) -> Self {
         let mut fate = Fate::new();
         let x;
         let z;
@@ -623,18 +629,43 @@ impl Sim {
         let mut car_x = -64.0;
         match demo {
             Some("road") => {
-                x = -22.0;
-                z = 4.8;
-                yaw = 1.05;
+                x = 0.2;
+                z = -5.2;
+                yaw = 0.05;
                 pitch = -0.07;
                 started = true;
-                car_x = 52.0;
+                car_x = 42.0;
             }
             Some("forest") => {
                 z = 560.0;
                 x = terrain::spine_x(z);
                 yaw = terrain::yaw_of(terrain::spine_tangent(z));
-                pitch = 0.0;
+                pitch = -0.02;
+                started = true;
+                car_x = 400.0;
+            }
+            Some("gate") => {
+                z = 10.0;
+                x = terrain::spine_x(z);
+                yaw = terrain::yaw_of(terrain::spine_tangent(z));
+                pitch = -0.05;
+                started = true;
+                car_x = 70.0;
+            }
+            Some("hill") => {
+                let k = terrain::knob_pos();
+                x = k.x;
+                z = k.y;
+                yaw = -0.7;
+                pitch = -0.05;
+                started = true;
+                car_x = 400.0;
+            }
+            Some("walk") => {
+                z = 40.0;
+                x = terrain::spine_x(z);
+                yaw = terrain::yaw_of(terrain::spine_tangent(z));
+                pitch = -0.07;
                 started = true;
                 car_x = 400.0;
             }
@@ -726,7 +757,7 @@ impl Sim {
             pitch,
             time: 0.0,
             started,
-            still: hide_ui && demo_set,
+            still: hide_ui && demo_set && demo != Some("walk"),
             hide_ui,
             hud,
             demo: demo_set && demo != Some("title"),
@@ -752,6 +783,9 @@ impl Sim {
             speed: 0.0,
             locked: false,
             touch: false,
+            walk: demo == Some("walk"),
+            no_shadow,
+            fast,
         }
     }
 
@@ -784,7 +818,17 @@ impl Sim {
             self.quiet += dt;
         }
         if self.started && !frozen {
-            if self.turn < 1.0 && mouse < 3.0 {
+            if self.walk {
+                self.turn = 1.0;
+                self.pitch = -0.08;
+                let t = self.play_t;
+                if t < 7.0 || (t >= 10.4 && t < 15.0) {
+                    let fwd = Vec2::new(self.yaw.sin(), self.yaw.cos());
+                    self.try_move(fwd.x * WALK * dt, fwd.y * WALK * dt);
+                } else if t < 10.4 {
+                    self.yaw += dt * 1.05;
+                }
+            } else if self.turn < 1.0 && mouse < 3.0 {
                 self.turn = (self.turn + dt / 2.6).min(1.0);
                 let s = terrain::smoothstep(0.0, 1.0, self.turn);
                 let to = std::f32::consts::FRAC_PI_2;
@@ -1056,13 +1100,14 @@ impl Sim {
         let eye = self.eye();
         let (fwd, right, up) = basis(self.yaw, self.pitch);
         let view = view_matrix(eye, fwd, right, up);
-        let proj = Mat4::perspective_rh(FOV, aspect.max(0.2), 0.08, 1600.0);
+        let proj = Mat4::perspective_rh(FOV, aspect.max(0.2), 0.08, 2800.0);
         let sun = terrain::sun_dir(self.time);
         let light = light_for(sun.y);
-        let fog_wave = (self.time * 0.028 - 0.8).sin() * 0.5 + 0.5;
-        let mut fog_d = terrain::lerp(0.00115, 0.0048, fog_wave);
-        if eye.y > 18.0 {
-            fog_d *= 0.72;
+        let fog_wave = (self.time * 0.02).sin() * 0.5 + 0.5;
+        let thick = terrain::smoothstep(0.9, 1.0, fog_wave);
+        let mut fog_d = terrain::lerp(0.00018, 0.006, thick);
+        if eye.y > 16.0 {
+            fog_d *= 0.82;
         }
         let m = self.shape.marks;
         let car = self.car_pose();
@@ -1200,6 +1245,7 @@ impl Sim {
                 focus: Vec2::new(self.x, self.z),
                 yaw: self.yaw,
                 tree_salt: self.tree_salt(),
+                no_shadow: self.no_shadow,
             },
             line,
             line_opacity,
@@ -1382,25 +1428,25 @@ fn light_for(elev: f32) -> Light {
             terrain::lerp(a[2], b[2], t),
         ]
     };
-    let dusk_sun = [1.08, 0.74, 0.46];
-    let day_sun = [1.0, 0.97, 0.90];
+    let dusk_sun = [1.02, 0.78, 0.58];
+    let day_sun = [0.92, 0.95, 1.0];
     let night_sun = [0.42, 0.50, 0.70];
     let mut sun = mix3(dusk_sun, day_sun, day);
     sun = mix3(sun, night_sun, night);
     let scale = terrain::lerp(terrain::lerp(0.85, 1.2, terrain::smoothstep(-0.02, 0.5, elev)), 0.28, night);
     sun = [sun[0] * scale, sun[1] * scale, sun[2] * scale];
     let sky = mix3(
-        mix3([0.42, 0.52, 0.62], [0.62, 0.74, 0.82], day),
+        mix3([0.40, 0.50, 0.64], [0.55, 0.66, 0.78], day),
         [0.10, 0.12, 0.18],
         night,
     );
     let ground = mix3(
-        mix3([0.28, 0.26, 0.20], [0.38, 0.40, 0.30], day),
+        mix3([0.24, 0.26, 0.24], [0.32, 0.36, 0.34], day),
         [0.06, 0.07, 0.08],
         night,
     );
     let fog = mix3(
-        mix3([0.78, 0.62, 0.48], [0.70, 0.80, 0.84], day),
+        mix3([0.72, 0.66, 0.58], [0.62, 0.70, 0.74], day),
         [0.12, 0.14, 0.20],
         night,
     );
@@ -1410,7 +1456,7 @@ fn light_for(elev: f32) -> Light {
         night,
     );
     let horizon = mix3(
-        mix3([0.96, 0.55, 0.30], [0.70, 0.80, 0.78], day),
+        mix3([0.90, 0.62, 0.42], [0.64, 0.74, 0.76], day),
         [0.14, 0.16, 0.22],
         night,
     );

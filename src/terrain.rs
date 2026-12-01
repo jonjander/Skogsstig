@@ -12,6 +12,12 @@ pub const ARM_Z: f32 = 700.0;
 pub const WATER_Y: f32 = 4.4;
 /// Asphalt half-width of the country road. The road lies on z = 0 and runs along x.
 pub const ROAD_HALF: f32 = 3.45;
+/// A rocky knob east of the path. Its top sits above the canopy.
+pub const KNOB_Z: f32 = 214.0;
+
+pub fn knob_pos() -> Vec2 {
+    Vec2::new(spine_x(KNOB_Z) + 58.0, KNOB_Z)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Marks {
@@ -199,10 +205,21 @@ pub fn relief(x: f32, z: f32, salt: i32, marks: Marks) -> f32 {
     let ridge = 1.0 - (ridge_n * 2.0 - 1.0).abs();
     let mid = fbm(x, z, 0.0075, 4, 0);
     let detail = fbm(x + salt as f32 * 3.0, z - salt as f32 * 2.0, 0.028, 3, salt);
-    let mut y = broad * 9.0 + ridge * 16.0 + (mid - 0.5) * 7.0 + (detail - 0.5) * 1.6;
+    let mut y = broad * 16.0 + ridge * 28.0 + (mid - 0.5) * 12.0 + (detail - 0.5) * 2.4;
 
-    let field = smoothstep(460.0, 40.0, z);
-    y = lerp(y, y * 0.18 + 2.6, field);
+    // A shoulder east of the path, so the walk climbs beside a real hill.
+    let across = x - spine_x(z);
+    let shoulder = (-(across - 42.0) * (across - 42.0) / (50.0 * 50.0)).exp();
+    let along = smoothstep(48.0, 150.0, z) * smoothstep(480.0, 250.0, z);
+    y += shoulder * along * 18.0;
+    let hollow = (-(across + 36.0) * (across + 36.0) / (28.0 * 28.0)).exp();
+    y -= hollow * along * 6.0;
+    let knob = knob_pos();
+    y += gauss(x, z, knob.x, knob.y, 18.0) * 28.0;
+
+    // Open country only along the road. The forest itself has ridges and hollows.
+    let field = smoothstep(100.0, 18.0, z.abs());
+    y = lerp(y, y * 0.16 + 2.7, field);
 
     y += gauss(x, z, marks.tower.x, marks.tower.y, 58.0) * 32.0;
 
@@ -596,6 +613,15 @@ mod tests {
         }
         assert_eq!(f.stage, 2);
         assert!((f.z1 - z).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_hill_rises_beside_the_path() {
+        let shape = Shape::make(1, -140.0, 9000.0);
+        let z = 220.0;
+        let path = sample_height(spine_x(z), z, &shape);
+        let hill = sample_height(spine_x(z) + 34.0, z + 12.0, &shape);
+        assert!(hill > path + 3.5, "hill {hill} path {path}");
     }
 
     #[test]

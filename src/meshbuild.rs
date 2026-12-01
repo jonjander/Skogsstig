@@ -194,64 +194,278 @@ fn sphere(m: &mut MeshData, c: Vec3, r: f32, stacks: i32, slices: i32, color: [f
     }
 }
 
-/// Crossed cards of one soft fir. The crown feathers into its own trunk.
-pub fn spruce(volume: bool) -> MeshData {
-    let mut m = MeshData::new();
-    let uv = [0.0, 0.0, 0.5, 1.0];
-    let color = [0.05, 0.09, 0.05];
-    let n = if volume { 3 } else { 2 };
-    for k in 0..n {
-        let a = 0.2 + k as f32 * std::f32::consts::PI / n as f32;
-        let axis = Vec3::new(a.cos(), 0.0, a.sin());
-        foliage_quad(&mut m, Vec3::ZERO, axis, 2.45, 13.0, uv, color);
-    }
-    m
+/// Spruce. `full` is the near mesh; the other is a coarser 3D crown, not a card.
+pub fn spruce(full: bool) -> MeshData {
+    conifer(full, false)
 }
 
-pub fn broadleaf(volume: bool) -> MeshData {
-    let mut m = MeshData::new();
-    let trunk = [0.36, 0.26, 0.16];
-    let uv = [0.5, 0.0, 0.75, 0.5];
-    if !volume {
-        cylinder_y(&mut m, Vec3::ZERO, 0.22, 3.1, 6, trunk, 4.0);
-        for k in 0..2 {
-            let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.2;
-            let axis = Vec3::new(a.cos(), 0.0, a.sin());
-            foliage_quad(&mut m, Vec3::new(0.0, 2.1, 0.0), axis, 3.5, 6.8, uv, [0.18, 0.32, 0.14]);
-        }
-        return m;
-    }
-    cylinder_y(&mut m, Vec3::ZERO, 0.28, 3.8, 7, trunk, 4.0);
-    cylinder_y(
-        &mut m,
-        Vec3::new(0.0, 3.6, 0.0),
-        0.14,
-        1.6,
-        5,
-        [0.42, 0.32, 0.20],
-        4.0,
-    );
-    for k in 0..8 {
-        let a = k as f32 * std::f32::consts::TAU / 8.0 + 0.15;
-        let y = 3.5 + (k % 3) as f32 * 0.95;
-        let axis = Vec3::new(a.cos(), 0.0, a.sin());
-        let origin = Vec3::new(a.cos() * 0.35, y, a.sin() * 0.35);
-        foliage_quad(&mut m, origin, axis, 1.85, 2.7, uv, [0.18, 0.34, 0.14]);
-    }
-    m
+pub fn pine(full: bool) -> MeshData {
+    conifer(full, true)
 }
 
-/// Knee-high grass. Three crossed cards, a small patch of the foliage atlas.
+pub fn birch(full: bool) -> MeshData {
+    birch_tree(full)
+}
+
+pub fn broadleaf(full: bool) -> MeshData {
+    birch(full)
+}
+
 pub fn grass() -> MeshData {
     let mut m = MeshData::new();
-    let uv = [0.75, 0.0, 1.0, 0.25];
-    let color = [0.24, 0.42, 0.16];
+    let uv = [0.5, 0.0, 1.0, 0.5];
+    let color = [0.62, 0.78, 0.42];
     for k in 0..3 {
         let a = k as f32 * std::f32::consts::TAU / 3.0;
         let axis = Vec3::new(a.cos(), 0.0, a.sin());
-        foliage_quad(&mut m, Vec3::ZERO, axis, 0.34, 0.92, uv, color);
+        foliage_quad(&mut m, Vec3::ZERO, axis, 0.32, 0.78, uv, color);
     }
     m
+}
+
+pub fn fern() -> MeshData {
+    let mut m = MeshData::new();
+    let uv = [0.0, 0.0, 0.5, 0.5];
+    let color = [0.45, 0.7, 0.32];
+    for k in 0..5 {
+        let a = k as f32 * std::f32::consts::TAU / 5.0;
+        let dir = Vec3::new(a.cos() * 0.55, 0.72, a.sin() * 0.55).normalize();
+        tuft(&mut m, Vec3::new(0.0, 0.05, 0.0), dir, 0.34, uv, color);
+    }
+    m
+}
+
+pub fn shrub() -> MeshData {
+    let mut m = MeshData::new();
+    let uv = [0.5, 0.5, 1.0, 1.0];
+    let color = [0.28, 0.42, 0.2];
+    for k in 0..7 {
+        let a = k as f32 * 1.7;
+        let y = 0.22 + (k % 3) as f32 * 0.12;
+        let r = 0.12 + (k % 2) as f32 * 0.08;
+        let dir = Vec3::new(a.cos() * 0.4, 0.85, a.sin() * 0.4).normalize();
+        tuft(&mut m, Vec3::new(a.cos() * r, y, a.sin() * r), dir, 0.28, uv, color);
+    }
+    m
+}
+
+pub fn rock() -> MeshData {
+    let mut m = MeshData::new();
+    let color = [0.42, 0.4, 0.36];
+    let sides = 6;
+    let stacks = 4;
+    for iy in 0..stacks {
+        let v0 = iy as f32 / stacks as f32;
+        let v1 = (iy + 1) as f32 / stacks as f32;
+        let y0 = (v0 - 0.5) * 0.9;
+        let y1 = (v1 - 0.5) * 0.9;
+        let r0 = (1.0 - (v0 * 2.0 - 1.0).powi(2)).sqrt() * 0.72;
+        let r1 = (1.0 - (v1 * 2.0 - 1.0).powi(2)).sqrt() * 0.72;
+        for ix in 0..sides {
+            let a0 = ix as f32 / sides as f32 * std::f32::consts::TAU;
+            let a1 = (ix + 1) as f32 / sides as f32 * std::f32::consts::TAU;
+            let puff = |a: f32, v: f32| 0.82 + texel_hash((a * 3.0) as i32, (v * 5.0) as i32) * 0.36;
+            let p = |a: f32, y: f32, r: f32, v: f32| {
+                let k = puff(a, v);
+                Vec3::new(a.cos() * r * k, y * (0.7 + 0.3 * k) + 0.12, a.sin() * r * k * 0.86)
+            };
+            m.face(
+                [p(a0, y0, r0, v0), p(a1, y0, r0, v0), p(a1, y1, r1, v1), p(a0, y1, r1, v1)],
+                color,
+                4.0,
+            );
+        }
+    }
+    m
+}
+
+pub fn fallen_log() -> MeshData {
+    let mut m = MeshData::new();
+    tube(
+        &mut m,
+        Vec3::new(-1.15, 0.22, 0.0),
+        Vec3::new(1.2, 0.3, 0.15),
+        0.2,
+        0.16,
+        6,
+        [0.55, 0.4, 0.24],
+    );
+    m
+}
+
+pub fn stump() -> MeshData {
+    let mut m = MeshData::new();
+    tube(&mut m, Vec3::ZERO, Vec3::Y * 0.48, 0.28, 0.24, 6, [0.5, 0.36, 0.22]);
+    m
+}
+
+/// Camera-facing card. The texture is a baked view of a 3D tree.
+pub fn impostor_quad() -> MeshData {
+    let mut m = MeshData::new();
+    let color = [1.0, 1.0, 1.0];
+    let bl = Vec3::new(-0.5, 0.0, 0.0);
+    let br = Vec3::new(0.5, 0.0, 0.0);
+    let tr = Vec3::new(0.5, 1.0, 0.0);
+    let tl = Vec3::new(-0.5, 1.0, 0.0);
+    let n = Vec3::Z;
+    let i0 = m.push(bl, n, color, 5.0);
+    let i1 = m.push(br, n, color, 5.0);
+    let i2 = m.push(tr, n, color, 5.0);
+    let i3 = m.push(tl, n, color, 5.0);
+    m.set_uv(i0, [0.0, 0.0]);
+    m.set_uv(i1, [1.0, 0.0]);
+    m.set_uv(i2, [1.0, 1.0]);
+    m.set_uv(i3, [0.0, 1.0]);
+    m.tri(i0, i1, i2);
+    m.tri(i0, i2, i3);
+    m
+}
+
+fn conifer(full: bool, pine: bool) -> MeshData {
+    let mut m = MeshData::new();
+    let h = if pine { 11.5 } else { 13.6 };
+    let r0 = if pine { 0.24 } else { 0.2 };
+    tube(&mut m, Vec3::ZERO, Vec3::Y * h * 0.94, r0, 0.035, 8, [0.62, 0.46, 0.28]);
+    let whorls = if full {
+        if pine { 9 } else { 12 }
+    } else if pine {
+        7
+    } else {
+        9
+    };
+    let arms = if full { 6 } else { 5 };
+    let uv = [0.0, 0.5, 0.5, 1.0];
+    let color = if pine { [0.72, 0.78, 0.42] } else { [0.42, 0.58, 0.36] };
+    let reach = if pine { 2.9 } else { 2.15 };
+    for i in 0..whorls {
+        let t = (i as f32 + 0.35) / whorls as f32;
+        let y = 1.7 + t * (h - 2.4);
+        let len = reach * (1.0 - t).powf(if pine { 0.5 } else { 0.7 }) + 0.28;
+        let droop = if pine { -0.16 - 0.08 * (1.0 - t) } else { -0.46 + t * 0.22 };
+        let spin = i as f32 * 0.85 + if pine { 0.3 } else { 0.15 };
+        for k in 0..arms {
+            let a = spin + k as f32 * std::f32::consts::TAU / arms as f32;
+            let dir = Vec3::new(a.cos(), droop, a.sin()).normalize();
+            let origin = Vec3::new(a.cos() * r0 * 0.4, y, a.sin() * r0 * 0.4);
+            let end = origin + dir * len;
+            tube(&mut m, origin, end, 0.032, 0.01, 3, [0.4, 0.28, 0.16]);
+            let tufts = if full { 5 } else { 4 };
+            for s in 0..tufts {
+                let u = 0.22 + s as f32 * (0.62 / tufts as f32);
+                tuft(&mut m, origin + dir * len * u, dir, if pine { 1.05 } else { 0.86 }, uv, color);
+            }
+        }
+    }
+    let extra = if full { 16 } else { 12 };
+    for i in 0..extra {
+        let t = (i as f32 + 0.5) / extra as f32;
+        let y = 2.4 + t * (h - 3.2);
+        let a = i as f32 * 2.399963;
+        let len = reach * (1.0 - t).powf(0.62) * 0.92;
+        let droop = if pine { -0.08 } else { -0.32 };
+        let dir = Vec3::new(a.cos(), droop, a.sin()).normalize();
+        let origin = Vec3::new(a.cos() * r0, y, a.sin() * r0);
+        tuft(&mut m, origin + dir * len * 0.72, dir, if pine { 1.2 } else { 0.95 }, uv, color);
+    }
+    m
+}
+
+fn birch_tree(full: bool) -> MeshData {
+    let mut m = MeshData::new();
+    tube(&mut m, Vec3::ZERO, Vec3::Y * 7.4, 0.16, 0.05, 8, [0.78, 0.8, 0.72]);
+    let uv = [0.5, 0.5, 1.0, 1.0];
+    let color = [0.55, 0.7, 0.32];
+    for k in 0..3 {
+        let a = k as f32 * std::f32::consts::TAU / 3.0 + 0.4;
+        let dir = Vec3::new(a.cos() * 0.42, 0.92, a.sin() * 0.42).normalize();
+        let origin = Vec3::new(a.cos() * 0.05, 3.1, a.sin() * 0.05);
+        tube(&mut m, origin, origin + dir * 3.8, 0.05, 0.02, 3, [0.88, 0.89, 0.8]);
+    }
+    let n = if full { 22 } else { 12 };
+    for i in 0..n {
+        let a = i as f32 * 2.399;
+        let y = 4.4 + (i % 4) as f32 * 0.85;
+        let r = 0.35 + (i % 3) as f32 * 0.28;
+        let dir = Vec3::new(a.cos() * 0.35, 0.9, a.sin() * 0.35).normalize();
+        tuft(&mut m, Vec3::new(a.cos() * r, y, a.sin() * r), dir, 0.46, uv, color);
+    }
+    m
+}
+
+fn tube(m: &mut MeshData, a: Vec3, b: Vec3, r0: f32, r1: f32, sides: i32, color: [f32; 3]) {
+    let span = b - a;
+    let len = span.length();
+    if len < 1e-4 {
+        return;
+    }
+    let dir = span / len;
+    let mut side = dir.cross(Vec3::Y);
+    if side.length_squared() < 1e-6 {
+        side = dir.cross(Vec3::X);
+    }
+    side = side.normalize();
+    let up = side.cross(dir).normalize();
+    for i in 0..sides {
+        let t0 = i as f32 / sides as f32 * std::f32::consts::TAU;
+        let t1 = (i + 1) as f32 / sides as f32 * std::f32::consts::TAU;
+        let (s0, c0) = t0.sin_cos();
+        let (s1, c1) = t1.sin_cos();
+        let n0 = side * c0 + up * s0;
+        let n1 = side * c1 + up * s1;
+        let p0 = a + n0 * r0;
+        let p1 = a + n1 * r0;
+        let p2 = b + n1 * r1;
+        let p3 = b + n0 * r1;
+        let u0 = i as f32 / sides as f32;
+        let u1 = (i + 1) as f32 / sides as f32;
+        let v1 = (len * 0.42).max(0.15);
+        let i0 = m.push(p0, n0, color, 4.0);
+        let i1 = m.push(p1, n1, color, 4.0);
+        let i2 = m.push(p2, n1, color, 4.0);
+        let i3 = m.push(p3, n0, color, 4.0);
+        m.set_uv(i0, [u0, 0.0]);
+        m.set_uv(i1, [u1, 0.0]);
+        m.set_uv(i2, [u1, v1]);
+        m.set_uv(i3, [u0, v1]);
+        m.tri(i0, i1, i2);
+        m.tri(i0, i2, i3);
+    }
+}
+
+fn tuft(m: &mut MeshData, center: Vec3, dir: Vec3, size: f32, uv: [f32; 4], color: [f32; 3]) {
+    let dir = if dir.length_squared() < 1e-6 { Vec3::Y } else { dir.normalize() };
+    let mut side = dir.cross(Vec3::Y);
+    if side.length_squared() < 1e-6 {
+        side = Vec3::X;
+    } else {
+        side = side.normalize();
+    }
+    let up = side.cross(dir).normalize();
+    // Three clumps facing out from the branch, so the crown is a mass rather than a cross.
+    for i in 0..3 {
+        let ang = i as f32 * std::f32::consts::TAU / 3.0 + 0.55;
+        let (s, c) = ang.sin_cos();
+        let radial = side * c + up * s;
+        let tangent = up * c - side * s;
+        let c0 = center + radial * size * 0.22;
+        let hw = size * 0.5;
+        let hl = size * 0.7;
+        let bl = c0 - tangent * hw - dir * hl;
+        let br = c0 + tangent * hw - dir * hl;
+        let tr = c0 + tangent * hw * 0.78 + dir * hl;
+        let tl = c0 - tangent * hw * 0.78 + dir * hl;
+        let n = radial;
+        let i0 = m.push(bl, n, color, 5.0);
+        let i1 = m.push(br, n, color, 5.0);
+        let i2 = m.push(tr, n, color, 5.0);
+        let i3 = m.push(tl, n, color, 5.0);
+        m.set_uv(i0, [uv[0], uv[1]]);
+        m.set_uv(i1, [uv[2], uv[1]]);
+        m.set_uv(i2, [uv[2], uv[3]]);
+        m.set_uv(i3, [uv[0], uv[3]]);
+        m.tri(i0, i1, i2);
+        m.tri(i0, i2, i3);
+    }
 }
 
 fn foliage_quad(m: &mut MeshData, origin: Vec3, axis: Vec3, half_w: f32, h: f32, uv: [f32; 4], color: [f32; 3]) {
@@ -276,25 +490,22 @@ fn foliage_quad(m: &mut MeshData, origin: Vec3, axis: Vec3, half_w: f32, h: f32,
 pub const FOLIAGE_SIZE: i32 = 1024;
 pub const GROUND_LAYER: i32 = 512;
 
-/// Left half is a far spruce. Right top is a branch fan. Right bottom is leaves, then grass.
+/// Bottom-left fern, bottom-right grass, top-left needles, top-right leaves.
 /// Row 0 is the bottom of the texture.
 pub fn foliage_rgba() -> Vec<u8> {
     let n = FOLIAGE_SIZE;
     let mut img = vec![0u8; (n * n * 4) as usize];
     let half = n / 2;
-    let quarter = n / 4;
     for y in 0..n {
         for x in 0..n {
-            let px = if x < half {
-                spruce_billboard(x, y, half, n)
-            } else if y >= half {
-                branch_fan(x - half, y - half, half, half)
-            } else if x < half + quarter {
-                leaf_cluster(x - half, y, quarter, half)
-            } else if y < quarter {
-                grass_tuft(x - half - quarter, y, quarter, quarter)
+            let px = if y < half && x < half {
+                fern_frond(x, y, half, half)
+            } else if y < half {
+                grass_tuft(x - half, y, half, half)
+            } else if x < half {
+                needle_tuft(x, y - half, half, half)
             } else {
-                [28, 48, 26, 0]
+                leaf_cluster(x - half, y - half, half, half)
             };
             let i = ((y * n + x) * 4) as usize;
             img[i] = px[0];
@@ -306,7 +517,7 @@ pub fn foliage_rgba() -> Vec<u8> {
     img
 }
 
-/// One repeating ground material. 0 grass, 1 needle duff, 2 dirt, 3 asphalt.
+/// 0 grass, 1 needle duff, 2 dirt, 3 asphalt, 4 moss, 5 rock. Alpha is height.
 pub fn ground_layer(kind: u8) -> Vec<u8> {
     let n = GROUND_LAYER;
     let mut img = vec![0u8; (n * n * 4) as usize];
@@ -316,6 +527,8 @@ pub fn ground_layer(kind: u8) -> Vec<u8> {
                 0 => grass_mat(x, y, n),
                 1 => duff_mat(x, y, n),
                 2 => dirt_mat(x, y, n),
+                4 => moss_mat(x, y, n),
+                5 => rock_mat(x, y, n),
                 _ => asphalt_mat(x, y, n),
             };
             let i = ((y * n + x) * 4) as usize;
@@ -337,6 +550,76 @@ fn texel_hash(ix: i32, iy: i32) -> f32 {
     let mut n = ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263);
     n = (n ^ (n >> 13)).wrapping_mul(1274126177);
     (n as u32 as f32) * (1.0 / u32::MAX as f32)
+}
+
+fn needle_tuft(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
+    let u = x as f32 / (w - 1) as f32;
+    let v = y as f32 / (h - 1) as f32;
+    let bleed = [8, 14, 8, 0];
+    let dx = (u - 0.5) * 1.15;
+    let dy = v - 0.46;
+    let radial = (dx * dx + dy * dy).sqrt();
+    let mut alpha = (1.0 - terrain::smoothstep(0.06, 0.34, radial)) * 0.92;
+    let mut light = 0.55 + (0.2 - dy).clamp(0.0, 0.4);
+    for i in 0..40 {
+        let ang = i as f32 * 0.157 + texel_hash(i, 2) * 0.15;
+        let len = 0.16 + texel_hash(i, 4) * 0.28;
+        let along = dx * ang.cos() + dy * ang.sin();
+        let across = -dx * ang.sin() + dy * ang.cos();
+        let halfw = 0.018 + texel_hash(i, 6) * 0.016;
+        let in_w = 1.0 - terrain::smoothstep(halfw * 0.25, halfw, across.abs());
+        let in_l = terrain::smoothstep(-0.03, 0.02, along) * (1.0 - terrain::smoothstep(len * 0.55, len, along));
+        let a = in_w * in_l;
+        if a > alpha {
+            alpha = a;
+            light = 0.4 + along / len.max(0.05) * 0.6;
+        }
+    }
+    if alpha < 0.08 {
+        return bleed;
+    }
+    let shade = 0.45 + 0.55 * light;
+    rgba((12.0 + light * 22.0) * shade, (32.0 + light * 48.0) * shade, (16.0 + light * 14.0) * shade, alpha)
+}
+
+fn fern_frond(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
+    let u = x as f32 / (w - 1) as f32;
+    let v = y as f32 / (h - 1) as f32;
+    let bleed = [10, 18, 8, 0];
+    let stem = 1.0 - terrain::smoothstep(0.012, 0.028, (u - 0.5).abs());
+    let stem_h = terrain::smoothstep(0.02, 0.08, v);
+    let mut alpha = stem * stem_h * 0.9;
+    let mut light = 0.45 + v * 0.4;
+    for i in 0..9 {
+        let y0 = 0.12 + i as f32 * 0.09;
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let tip = Vec2n { x: 0.5 + side * 0.28, y: y0 + 0.08 };
+        let base = Vec2n { x: 0.5, y: y0 };
+        let abx = tip.x - base.x;
+        let aby = tip.y - base.y;
+        let apx = u - base.x;
+        let apy = v - base.y;
+        let ab2 = abx * abx + aby * aby;
+        let t = if ab2 < 1e-5 { 0.0 } else { ((apx * abx + apy * aby) / ab2).clamp(0.0, 1.0) };
+        let dx = u - (base.x + abx * t);
+        let dy = v - (base.y + aby * t);
+        let d = (dx * dx + dy * dy).sqrt();
+        let halfw = 0.035 * (1.0 - t * 0.65);
+        let a = (1.0 - terrain::smoothstep(halfw * 0.3, halfw, d)) * terrain::smoothstep(0.0, 0.05, t) * (1.0 - terrain::smoothstep(0.85, 1.0, t));
+        if a > alpha {
+            alpha = a;
+            light = 0.4 + t * 0.55;
+        }
+    }
+    if alpha < 0.06 {
+        return bleed;
+    }
+    rgba(18.0 + light * 20.0, 40.0 + light * 50.0, 16.0 + light * 12.0, alpha)
+}
+
+struct Vec2n {
+    x: f32,
+    y: f32,
 }
 
 fn spruce_billboard(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
@@ -403,7 +686,7 @@ fn leaf_cluster(x: i32, y: i32, w: i32, h: i32) -> [u8; 4] {
     let bleed = [26, 44, 24, 0];
     let mut alpha = 0.0;
     let mut shade = 0.5;
-    for i in 0..8 {
+    for i in 0..18 {
         let cx = 0.22 + texel_hash(i, 1) * 0.56;
         let cy = 0.16 + texel_hash(i, 2) * 0.66;
         let rx = 0.18 + texel_hash(i, 3) * 0.14;
@@ -470,16 +753,56 @@ fn noise_tile(u: f32, v: f32, period: i32) -> f32 {
 fn grass_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
     let u = x as f32 / n as f32;
     let v = y as f32 / n as f32;
-    let soil = noise_tile(u, v, 5);
-    let fine = noise_tile(u, v, 18);
-    let mut r = 34.0 + soil * 16.0 + fine * 8.0;
-    let mut g = 52.0 + soil * 20.0 + fine * 10.0;
-    let b = 22.0 + soil * 8.0;
-    let hgt = 0.42 + fine * 0.05;
-    let moss = terrain::smoothstep(0.6, 0.82, noise_tile(u + 0.2, v + 0.1, 4));
-    r = terrain::lerp(r, 28.0, moss * 0.4);
-    g = terrain::lerp(g, 58.0, moss * 0.4);
+    let soil = noise_tile(u, v, 11);
+    let fine = noise_tile(u + 0.17, v + 0.11, 23);
+    let blot = noise_tile(u * 1.3 + 0.3, v * 1.3, 7);
+    let r = 28.0 + soil * 18.0 + blot * 10.0;
+    let g = 42.0 + soil * 22.0 + blot * 14.0 + fine * 6.0;
+    let b = 18.0 + soil * 8.0;
+    let hgt = 0.35 + blot * 0.28 + fine * 0.08;
     rgba(r, g, b, hgt)
+}
+
+fn moss_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let u = x as f32 / n as f32;
+    let v = y as f32 / n as f32;
+    let nse = noise_tile(u, v, 5);
+    let fine = noise_tile(u, v, 15);
+    let r = 22.0 + nse * 14.0;
+    let g = 38.0 + nse * 26.0 + fine * 8.0;
+    let b = 16.0 + nse * 8.0;
+    rgba(r, g, b, 0.4 + nse * 0.25 + fine * 0.06)
+}
+
+fn rock_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
+    let u = x as f32 / n as f32;
+    let v = y as f32 / n as f32;
+    let nse = noise_tile(u, v, 4);
+    let crack = noise_tile(u + 0.4, v * 1.3, 9);
+    let shade = 62.0 + nse * 36.0 - terrain::smoothstep(0.72, 0.9, crack) * 22.0;
+    let hgt = 0.3 + nse * 0.45 + crack * 0.12;
+    rgba(shade, shade * 0.96, shade * 0.9, hgt)
+}
+
+pub fn bark_rgba() -> Vec<u8> {
+    let n = 512;
+    let mut img = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let u = x as f32 / n as f32;
+            let v = y as f32 / n as f32;
+            let ridge = noise_tile(u, v * 0.35, 8);
+            let fine = noise_tile(u * 2.0, v, 18);
+            let groove = terrain::smoothstep(0.18, 0.0, (noise_tile(u, v * 0.2, 6) - 0.5).abs());
+            let shade = 78.0 + ridge * 40.0 + fine * 12.0 - groove * 30.0;
+            let i = (y * n + x) * 4;
+            img[i] = shade as u8;
+            img[i + 1] = (shade * 0.72) as u8;
+            img[i + 2] = (shade * 0.48) as u8;
+            img[i + 3] = 255;
+        }
+    }
+    img
 }
 
 fn duff_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
@@ -491,7 +814,7 @@ fn duff_mat(x: i32, y: i32, n: i32) -> [u8; 4] {
     let mut g = 36.0 + nse * 14.0;
     let mut b = 18.0 + nse * 8.0;
     let mut hgt = 0.42 + fine * 0.05;
-    let needle = (u * 28.0 * std::f32::consts::TAU + v * 6.0).sin().abs() > 0.78 && fine > 0.4;
+    let needle = texel_hash(x.rem_euclid(96), y.rem_euclid(96)) > 0.78 && fine > 0.45;
     if needle {
         r *= 0.75;
         g *= 0.72;
