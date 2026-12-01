@@ -77,7 +77,9 @@ const vec2 POISSON[6] = vec2[6](vec2(0.0, 0.0), vec2(0.95, 0.24), vec2(-0.55, 0.
 float g_farShadow = 1.0;
 float canopyShadow(float h) { return mix(0.35, 1.0, smoothstep(3.0, 17.0, h)); }
 float shadowAt(vec3 wp, vec3 n) {
-    if (u_split.w < 0.5) return 1.0;
+    // Without a shadow map (low quality levels) the canopy rule stands in, so the
+    // forest keeps its darkness instead of turning into a sunlit park.
+    if (u_split.w < 0.5) return g_farShadow;
     float vz = dot(wp - u_cam, u_viewFwd);
     if (vz > u_split.z) return g_farShadow;
     int c = vz < u_split.x ? 0 : (vz < u_split.y ? 1 : 2);
@@ -497,6 +499,7 @@ void main() {
         ao = mix(ao, 0.55 + 0.45 * blob, c);
     }
 
+    g_farShadow = mix(1.0, 0.5, forest * (1.0 - smoothstep(0.0, 0.35, v_canopy)));
     float sh = shadowAt(wp, ng);
     vec3 col = shade(alb, n, wp, ao, sh, 0.0);
     if (asphalt > 0.3) {
