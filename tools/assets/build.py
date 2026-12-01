@@ -806,32 +806,41 @@ def blueberry_sprites():
     for cx in (0, 512):
         cell = Image.new("RGBA", (512, 1024), (0, 0, 0, 0))
         d = ImageDraw.Draw(cell)
-        for stem in range(7):
-            x = 256 + rng.normal() * 70
-            y = 1020
-            ang = -math.pi / 2 + rng.normal() * 0.25
-            length = rng.uniform(500, 900)
-            steps = 14
+        # Dense, branched and dark: a bilberry patch reads as a low mat of small leaves, not as sprigs.
+        stems = []
+        for stem in range(8):
+            x = 256 + rng.normal() * 55
+            ang = -math.pi / 2 + rng.normal() * 0.22
+            stems.append((x, 1020.0, ang, rng.uniform(380, 760), 12))
+        while stems:
+            x, y, ang, length, steps = stems.pop()
             pts = [(x, y)]
             for k in range(steps):
-                ang += rng.normal() * 0.18
+                ang += rng.normal() * 0.16
                 x += math.cos(ang) * length / steps
                 y += math.sin(ang) * length / steps
                 pts.append((x, y))
-            d.line(pts, fill=(62, 96, 40, 255), width=6)
-            for k in range(2, len(pts)):
-                if rng.random() < 0.35:
-                    continue
-                leaf = leaves[rng.integers(0, len(leaves))]
-                s = rng.uniform(0.11, 0.16)
-                l = leaf.resize((max(6, int(leaf.width * s)), max(6, int(leaf.height * s))), Image.LANCZOS)
-                l = tint(l, (0.7, 1.0, 0.55), rng.uniform(0.2, 0.6))
-                l = l.rotate(rng.uniform(-80, 80), expand=True, resample=Image.BICUBIC)
-                px, py = pts[k]
-                cell.alpha_composite(l, (int(np.clip(px - l.width / 2, 0, 512 - l.width)), int(np.clip(py - l.height / 2, 0, 1024 - l.height))))
-                if rng.random() < 0.06:
+                if steps > 6 and k > 3 and rng.random() < 0.12:
+                    side = rng.choice([-1.0, 1.0])
+                    stems.append((x, y, ang + side * rng.uniform(0.5, 0.9), length * 0.4, 6))
+            d.line(pts, fill=(48, 66, 32, 255), width=5)
+            for k in range(1, len(pts)):
+                for side in (-1, 1):
+                    if rng.random() < 0.5:
+                        continue
+                    leaf = leaves[rng.integers(0, len(leaves))]
+                    s = rng.uniform(0.1, 0.15)
+                    l = leaf.resize((max(6, int(leaf.width * s)), max(6, int(leaf.height * s))), Image.LANCZOS)
+                    l = tint(l, (0.5, 0.72, 0.4), rng.uniform(0.55, 0.85))
+                    l = l.rotate(side * rng.uniform(20, 70), expand=True, resample=Image.BICUBIC)
+                    px, py = pts[k]
+                    px += side * l.width * 0.3
+                    if not (l.width / 2 < px < 512 - l.width / 2 and l.height / 2 < py < 1024 - l.height / 2):
+                        continue
+                    cell.alpha_composite(l, (int(np.clip(px - l.width / 2, 0, 512 - l.width)), int(np.clip(py - l.height / 2, 0, 1024 - l.height))))
+                if rng.random() < 0.04:
                     r = rng.uniform(7, 10)
-                    bx, by = px + rng.normal() * 12, py + 14
+                    bx, by = pts[k][0] + rng.normal() * 12, pts[k][1] + 14
                     d.ellipse([bx - r, by - r, bx + r, by + r], fill=(30, 34, 70, 255))
         canvas.alpha_composite(cell, (cx, 0))
         rects.append((np.array([(cx + 256) / S, 1.0]), np.array([(cx + 256) / S, 0.08]), 250 / S, 1))

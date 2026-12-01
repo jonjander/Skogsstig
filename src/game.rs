@@ -142,6 +142,7 @@ struct Sim {
     run_t: f32,
     pal: Palette,
     frame_count: u32,
+    manual: Option<f32>,
 }
 
 struct Fingers {
@@ -180,6 +181,7 @@ struct App {
     touch_ui: bool,
     sounds: Vec<(String, ArrayBuffer)>,
     frames: u32,
+    pending: u32,
 }
 
 pub fn start() {
@@ -235,6 +237,7 @@ fn run() -> Result<(), JsValue> {
         sim.place(x, z, num("yaw").unwrap_or(sim.yaw), num("pitch").unwrap_or(0.0), hide_ui);
     }
     sim.no_ao = query(&search, "noao").as_deref() == Some("1");
+    sim.manual = query(&search, "manual").and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0);
     let ui = Ui {
         title: html(&document, "title")?,
         begin: document
@@ -331,6 +334,7 @@ async fn boot(
         touch_ui: window.navigator().max_touch_points() > 0,
         sounds,
         frames: 0,
+        pending: 0,
     }));
 
     let key_down = app.clone();
@@ -469,11 +473,26 @@ async fn boot(
     window.add_event_listener_with_callback("mouseup", on_run_up.as_ref().unchecked_ref())?;
     on_run_up.forget();
 
+    if app.borrow().sim.manual.is_some() {
+        // Recording mode: one fixed step per call, so slow software GL still gives smooth video.
+        let step_app = app.clone();
+        let step = Closure::<dyn FnMut()>::new(move || {
+            step_app.borrow_mut().pending += 1;
+        });
+        js_sys::Reflect::set(&window, &JsValue::from_str("__step"), step.as_ref())?;
+        step.forget();
+    }
+
     let f: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
     let g = f.clone();
     let loop_app = app.clone();
     *g.borrow_mut() = Some(Closure::<dyn FnMut(f64)>::new(move |now: f64| {
-        loop_app.borrow_mut().frame(now);
+        {
+            let mut a = loop_app.borrow_mut();
+            if a.sim.manual.is_none() || a.pending > 0 || a.frames < 4 {
+                a.frame(now);
+            }
+        }
         let _ = loop_app
             .borrow()
             .window
@@ -494,6 +513,10 @@ impl App {
         dt = dt.min(cap);
         if self.sim.fixed {
             dt = 1.0 / 30.0;
+        }
+        if let Some(fps) = self.sim.manual {
+            dt = if self.frames < 4 { 0.0 } else { 1.0 / fps };
+            self.pending = self.pending.saturating_sub(1);
         }
         if self.sim.still {
             dt = 0.0;
@@ -527,6 +550,7 @@ impl App {
             }
         }
         self.frames += 1;
+        let _ = js_sys::Reflect::set(&self.window, &JsValue::from_str("__frameNo"), &JsValue::from_f64(self.frames as f64));
         if self.frames == 4 {
             let _ = js_sys::Reflect::set(&self.window, &JsValue::from_str("__ready"), &JsValue::TRUE);
         }
@@ -879,6 +903,7 @@ impl Sim {
             run_t: 0.0,
             pal: Palette::new(),
             frame_count: 0,
+            manual: None,
         }
     }
 

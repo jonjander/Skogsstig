@@ -310,9 +310,9 @@ pub fn cabin(shape: &Shape) -> MeshData {
         ground = ground.min(y_at(shape, c.x + dx, c.y + dz));
     }
     let o = Vec3::new(c.x, ground + 0.32, c.y);
-    let falu = [0.50, 0.17, 0.12];
+    let falu = [0.47, 0.21, 0.17];
     let trim = [0.86, 0.84, 0.78];
-    let roof = [0.20, 0.18, 0.17];
+    let roof = [0.30, 0.28, 0.27];
     let stone = [0.62, 0.62, 0.60];
     let dark = [0.07, 0.06, 0.06];
     let hx = 2.5;
@@ -383,10 +383,6 @@ pub fn cabin(shape: &Shape) -> MeshData {
         );
     }
     box_at(&mut m, o + Vec3::new(-0.12, peak + 0.05, -hz - oz), o + Vec3::new(0.12, peak + 0.24, hz + oz), roof, 4.0);
-    // Corner boards.
-    for (sx, sz) in [(-hx, -hz), (hx, -hz), (-hx, hz), (hx, hz)] {
-        box_at(&mut m, o + Vec3::new(sx - 0.16, 0.0, sz - 0.16), o + Vec3::new(sx + 0.16, eave + 0.05, sz + 0.16), trim, 4.0);
-    }
     box_at(&mut m, o + Vec3::new(0.75, peak - 0.9, -0.45), o + Vec3::new(1.25, peak + 0.85, 0.05), [0.40, 0.36, 0.33], 6.0);
 
     // Door and window on the wall facing the path, with white frames.

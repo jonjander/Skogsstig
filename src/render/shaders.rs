@@ -72,10 +72,14 @@ uniform float u_head;
 
 const vec2 POISSON[6] = vec2[6](vec2(0.0, 0.0), vec2(0.95, 0.24), vec2(-0.55, 0.88), vec2(-0.78, -0.62), vec2(0.36, -0.97), vec2(1.1, -0.42));
 
+// Light reaching a point beyond the last cascade: trees set this from height so trunks under
+// the canopy stay as dark far away as they are in the shadow map up close.
+float g_farShadow = 1.0;
+float canopyShadow(float h) { return mix(0.35, 1.0, smoothstep(3.0, 17.0, h)); }
 float shadowAt(vec3 wp, vec3 n) {
     if (u_split.w < 0.5) return 1.0;
     float vz = dot(wp - u_cam, u_viewFwd);
-    if (vz > u_split.z) return 1.0;
+    if (vz > u_split.z) return g_farShadow;
     int c = vz < u_split.x ? 0 : (vz < u_split.y ? 1 : 2);
     float span = c == 0 ? u_split.x : (c == 1 ? u_split.y : u_split.z);
     float texel = span * 2.6 / 1536.0;
@@ -92,7 +96,7 @@ float shadowAt(vec3 wp, vec3 n) {
     }
     sum /= 6.0;
     float fade = smoothstep(u_split.z * 0.82, u_split.z, vz);
-    return mix(sum, 1.0, fade);
+    return mix(sum, g_farShadow, fade);
 }
 
 vec3 lamp(vec3 wp, vec3 n, vec3 pos) {
@@ -322,8 +326,9 @@ void hexTri(vec2 uv, out vec3 w, out ivec2 v1, out ivec2 v2, out ivec2 v3) {
 // Photographed moss and lawn are far greener than a spruce forest floor in shade.
 vec3 grade(float layer, vec3 alb) {
     float l = dot(alb, vec3(0.3, 0.55, 0.15));
-    if (layer == L_GRASS) return mix(vec3(l), alb, 0.5) * vec3(1.02, 0.94, 0.7) * 0.9;
-    if (layer == L_MOSS) return mix(vec3(l), alb, 0.55) * vec3(0.9, 0.95, 0.62) * 0.7;
+    if (layer == L_GRASS) return mix(vec3(l), alb, 0.72) * vec3(0.9, 1.0, 0.76) * 0.72;
+    if (layer == L_MOSS) return mix(vec3(l), alb, 0.36) * vec3(0.96, 0.96, 0.62) * 0.6;
+    if (layer == L_NEEDLES || layer == L_LITTER) return mix(vec3(l), alb, 0.72) * 0.82;
     return alb;
 }
 
@@ -507,6 +512,7 @@ flat out float v_class;
 flat out float v_seed;
 flat out float v_dist;
 out float v_under;
+out float v_h;
 mat3 tiltTo(vec2 g) {
     float l2 = dot(g, g);
     if (l2 < 1e-6) return mat3(1.0);
@@ -552,7 +558,8 @@ void main() {
     v_seed = seed;
     v_dist = distance(a_i0.xz, u_cam.xz);
     // Low down, the crowns overhead take most of the sky light.
-    v_under = mix(0.58, 1.0, smoothstep(0.0, 10.0, r.y));
+    v_under = mix(0.76, 1.0, smoothstep(0.0, 10.0, r.y));
+    v_h = r.y;
     gl_Position = u_vp * vec4(wp, 1.0);
 }
 "#;
@@ -574,6 +581,7 @@ flat in float v_class;
 flat in float v_seed;
 flat in float v_dist;
 in float v_under;
+in float v_h;
 layout(location = 0) out vec4 o0;
 layout(location = 1) out vec4 o1;
 
@@ -608,7 +616,7 @@ void main() {
     vec3 tn;
     if (foliage) {
         tex = texture(u_lc, vec3(v_uv, v_layer));
-        tex.a *= 1.0 + mipLevel(v_uv, vec2(textureSize(u_lc, 0).xy)) * 0.3;
+        tex.a *= 1.0 + mipLevel(v_uv, vec2(textureSize(u_lc, 0).xy)) * 0.45;
         if (u_mode > 0.5 && u_mode < 1.5) {
             if (tex.a < 0.5) discard;
             o0 = vec4(0.0);
@@ -627,7 +635,13 @@ void main() {
     vec3 n = normalize(v_n);
     if (!gl_FrontFacing) n = -n;
     vec3 alb = tex.rgb;
-    if (foliage) alb = mix(vec3(dot(alb, vec3(0.3, 0.55, 0.15))), alb, 0.78) * 0.9;
+    if (foliage) {
+        float l = dot(alb, vec3(0.3, 0.55, 0.15));
+        alb = mix(vec3(l), alb, 0.82) * vec3(0.86, 0.96, 0.8);
+        // Sprig stems are brown; past a few metres they should melt into the needle mass.
+        float stem = clamp((alb.r - alb.g) * 6.0 + 0.2, 0.0, 1.0) * smoothstep(6.0, 30.0, v_dist);
+        alb = mix(alb, vec3(0.62, 0.8, 0.48) * l * 1.15, stem * 0.85);
+    }
     float vary = 0.88 + 0.24 * fract(v_seed * 13.17);
     alb *= vary;
     mat3 tbn = cotangent(n, v_wp, v_uv);
@@ -648,6 +662,7 @@ void main() {
         o1 = vec4(nm * 0.5 + 0.5, ao);
         return;
     }
+    g_farShadow = canopyShadow(v_h);
     float sh = shadowAt(v_wp, n);
     vec3 col = shade(alb, nm, v_wp, ao * v_under, sh, foliage ? 0.45 : 0.0);
     col = applyFog(col, v_wp);
@@ -675,6 +690,7 @@ flat out float v_seed;
 flat out float v_dist;
 flat out float v_slice;
 flat out float v_blend;
+out float v_h;
 void main() {
     int layer = int(a_i1.y + 0.5);
     vec4 info = u_imp[layer];
@@ -697,6 +713,7 @@ void main() {
     v_yaw = a_i1.x;
     v_seed = a_i1.w;
     v_dist = len;
+    v_h = y;
     gl_Position = u_vp * vec4(wp, 1.0);
 }
 "#;
@@ -713,6 +730,7 @@ flat in float v_seed;
 flat in float v_dist;
 flat in float v_slice;
 flat in float v_blend;
+in float v_h;
 out vec4 o0;
 void main() {
     float h = hash12(gl_FragCoord.xy + vec2(v_seed * 91.0, v_seed * 37.0));
@@ -733,8 +751,9 @@ void main() {
     float cy = cos(v_yaw);
     float sy = sin(v_yaw);
     vec3 n = normalize(vec3(nm.x * cy - nm.z * sy, nm.y, nm.x * sy + nm.z * cy));
+    g_farShadow = canopyShadow(v_h);
     float sh = shadowAt(v_wp, n);
-    vec3 col = shade(c.rgb, n, v_wp, nt.a, sh, 0.35);
+    vec3 col = shade(c.rgb, n, v_wp, nt.a * mix(0.76, 1.0, smoothstep(0.0, 10.0, v_h)), sh, 0.35);
     float a = clamp((c.a - 0.5) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
     o0 = vec4(toneMap(applyFog(col, v_wp)), a);
 }
@@ -787,7 +806,9 @@ void main() {
     vec3 alb = base;
     if (mat > 4.5 && mat < 5.5) {
         vec3 wood = triplanar(u_bc, v_lp, n, u_woodLayer, 0.9);
-        alb = wood * base * 3.2;
+        // Paint evens out the grain: keep the texture as a soft brightness variation only.
+        float wl = dot(wood, vec3(0.3, 0.55, 0.15));
+        alb = base * (0.45 + wl * 1.9);
     } else if (mat > 5.5 && mat < 6.5) {
         alb = triplanar(u_gc, v_lp, n, 3.0, 0.5) * base * 2.2;
     } else {
